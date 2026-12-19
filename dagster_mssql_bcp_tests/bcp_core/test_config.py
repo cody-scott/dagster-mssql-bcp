@@ -1,6 +1,10 @@
-from dagster_mssql_bcp.bcp_core.bcp_core import BCPConnectionConfig, _convert_query_props_to_string
 import pytest
 from pydantic import ValidationError
+
+from dagster_mssql_bcp.bcp_core.bcp_core import (
+    BCPConnectionConfig,
+    _convert_query_props_to_string,
+)
 
 
 def test_bcp_config():

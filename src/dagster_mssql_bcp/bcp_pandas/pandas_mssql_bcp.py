@@ -1,7 +1,7 @@
 import csv
 from pathlib import Path
-import pandas as pd
 
+import pandas as pd
 import pendulum
 from dagster import get_dagster_logger
 

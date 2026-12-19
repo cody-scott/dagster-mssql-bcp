@@ -1,5 +1,54 @@
 # Development
 
+## Getting started
+
+The project uses [uv](https://docs.astral.sh/uv/) for dependencies, tests and builds. `uv.lock` is committed, so everyone, CI included, runs the same versions.
+
+### Devcontainer
+
+The easiest setup is the devcontainer in `.devcontainer/`. It starts a SQL Server 2022 container (`dagster_sql_server_bcp`) next to the dev container, then:
+
+* `setup_drivers.sh` (on create) installs the Microsoft ODBC Driver 18 and `mssql-tools18` (`sqlcmd`, `bcp`) from Microsoft's apt repository.
+* `post_start.sh` (on every start) waits for SQL Server, creates the `staging` and test databases, installs uv if it is missing and runs `uv sync --all-extras`.
+
+The `TARGET_DB__*` variables are already set in `devcontainer.json`.
+
+### Without the devcontainer
+
+You need a SQL Server you can create databases on, the ODBC Driver 18 and `bcp` at `/opt/mssql-tools18/bin/bcp` (the path the tests use). On Debian or Ubuntu, `.devcontainer/setup_drivers.sh` installs both. Then:
+
+```bash
+uv sync --all-extras          # creates .venv with the library, both extras and the dev group
+```
+
+### Running tests
+
+The tests load data into a live SQL Server with real `bcp`. They read the connection from these variables:
+
+| Variable | Example |
+| --- | --- |
+| `TARGET_DB__HOST` | `localhost` |
+| `TARGET_DB__PORT` | `1433` |
+| `TARGET_DB__DATABASE` | `dagster_bcp_test` |
+| `TARGET_DB__USERNAME` | `sa` |
+| `TARGET_DB__PASSWORD` | `yourStrong_Password` |
+
+`.devcontainer/setup_database.sh` waits for the server and creates `staging` and `$TARGET_DB__DATABASE`. With the variables exported:
+
+```bash
+bash .devcontainer/setup_database.sh
+uv run pytest
+uv run ruff check             # lint; CI runs this as a separate job
+```
+
+To try another Python version: `uv run --python 3.10 pytest`. CI runs 3.10, 3.11, 3.12 and 3.13.
+
+### Building
+
+```bash
+uv build                      # writes the sdist and wheel to dist/
+```
+
 The IO manager is a wrapper around the generic BCP loader. This splits the logic from the IO out from the BCP loader itself. This allows for easier testing and development of the BCP loader, known as `BCPCore`.
 
 ## BCP Core

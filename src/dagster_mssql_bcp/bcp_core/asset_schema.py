@@ -1,5 +1,7 @@
-from sqlalchemy import Connection, text
 import copy
+from typing import ClassVar
+
+from sqlalchemy import Connection, text
 
 schema_spec = {
     "type": "array",
@@ -50,23 +52,23 @@ schema_spec = {
 
 
 class AssetSchema:
-    datetime_column_types = [
+    datetime_column_types: ClassVar[list[str]] = [
         "DATETIME2",
         "DATETIME",
         "DATETIMEOFFSET",
         "DATE",
         "TIME",
     ]
-    text_column_types = ["VARCHAR", "NVARCHAR"]
-    bool_column_types = ["BIT"]
-    int_column_types = ["BIGINT", "INT", "SMALLINT"]
-    float_column_types = ["FLOAT"]
-    decimal_column_types = ["NUMERIC", "DECIMAL"]
-    money_column_types = ["MONEY"]
-    xml_column_types = ["XML"]
-    binary_column_types = ['BINARY', 'VARBINARY']
-    geography_column_types = ['GEOGRAPHY']
-    geometry_column_types = ['GEOMETRY']
+    text_column_types: ClassVar[list[str]] = ["VARCHAR", "NVARCHAR"]
+    bool_column_types: ClassVar[list[str]] = ["BIT"]
+    int_column_types: ClassVar[list[str]] = ["BIGINT", "INT", "SMALLINT"]
+    float_column_types: ClassVar[list[str]] = ["FLOAT"]
+    decimal_column_types: ClassVar[list[str]] = ["NUMERIC", "DECIMAL"]
+    money_column_types: ClassVar[list[str]] = ["MONEY"]
+    xml_column_types: ClassVar[list[str]] = ["XML"]
+    binary_column_types: ClassVar[list[str]] = ['BINARY', 'VARBINARY']
+    geography_column_types: ClassVar[list[str]] = ['GEOGRAPHY']
+    geometry_column_types: ClassVar[list[str]] = ['GEOMETRY']
 
     number_column_types = (
         int_column_types
@@ -301,8 +303,9 @@ class AssetSchema:
 
     @staticmethod
     def get_asset_schema_from_db(
-        connection: Connection, schema: str, table: str, exclude_columns: list[str] = []
+        connection: Connection, schema: str, table: str, exclude_columns: list[str] | None = None
     ) -> "AssetSchema | None":
+        exclude_columns = exclude_columns or []
         sql_logic = f"""
         SELECT 
             column_name,

@@ -1,17 +1,17 @@
-from dagster_mssql_bcp.bcp_pandas import pandas_mssql_io_manager
-from dagster_mssql_bcp.bcp_pandas import pandas_mssql_resource
 import os
-
 from contextlib import contextmanager
-from sqlalchemy import create_engine, URL, text
+
+import pandas as pd
 from dagster import (
-    build_output_context,
-    asset,
     DailyPartitionsDefinition,
     StaticPartitionsDefinition,
+    asset,
+    build_output_context,
     materialize,
 )
-import pandas as pd
+from sqlalchemy import URL, create_engine, text
+
+from dagster_mssql_bcp.bcp_pandas import pandas_mssql_io_manager, pandas_mssql_resource
 
 
 class TestPandasBCPIO:
@@ -36,13 +36,13 @@ class TestPandasBCPIO:
             yield conn
 
     def get_database_connection(self) -> dict[str, str]:
-        db_config = dict(
-            host=os.getenv("TARGET_DB__HOST", ""),
-            port=os.getenv("TARGET_DB__PORT", "1433"),
-            database=os.getenv("TARGET_DB__DATABASE", ""),
-            username=os.getenv("TARGET_DB__USERNAME", ""),
-            password=os.getenv("TARGET_DB__PASSWORD", ""),
-        )
+        db_config = {
+            "host": os.getenv("TARGET_DB__HOST", ""),
+            "port": os.getenv("TARGET_DB__PORT", "1433"),
+            "database": os.getenv("TARGET_DB__DATABASE", ""),
+            "username": os.getenv("TARGET_DB__USERNAME", ""),
+            "password": os.getenv("TARGET_DB__PASSWORD", ""),
+        }
 
         return db_config
 
@@ -475,13 +475,13 @@ class TestPandasBCPIO:
             return pd.DataFrame(
                 {
                     "xml_data": [
-                        """<?xml version="1.0" encoding="UTF-8"?>
+                        b"""<?xml version="1.0" encoding="UTF-8"?>
                 <note>
                 <to>Tove</to>
                 <from>Jani</from>
                 <heading>Reminder</heading>
                 <body>Don't forget me this weekend!</body>
-                </note>""".encode("utf-8").hex()
+                </note>""".hex()
                     ]
                 }
             )

@@ -15,6 +15,18 @@ This is a custom dagster IO manager for loading data into SQL Server using the `
 
 `pip install dagster-mssql-bcp`
 
+Extras name the dataframe library you load from:
+
+```bash
+pip install "dagster-mssql-bcp[polars]"   # polars and connectorx
+pip install "dagster-mssql-bcp[pandas]"   # pandas
+pip install "dagster-mssql-bcp[all]"      # both
+```
+
+With uv: `uv add "dagster-mssql-bcp[polars]"`.
+
+Requires Python 3.10 or newer.
+
 ### BCP Utility
 
 The `bcp` utility must be installed on the machine that is running the dagster pipeline.

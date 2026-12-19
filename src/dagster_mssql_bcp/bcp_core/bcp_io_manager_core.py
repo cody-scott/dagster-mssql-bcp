@@ -1,21 +1,20 @@
+from abc import ABC, abstractmethod
 from uuid import uuid4
+
 from dagster import (
     ConfigurableIOManager,
     InputContext,
     OutputContext,
-    get_dagster_logger,
     TableColumn,
     TableSchema,
+    get_dagster_logger,
 )
+from sqlalchemy import URL
 
-from abc import abstractmethod, ABC
 from .asset_schema import AssetSchema
+from .bcp_resource import BCPResource
 from .mssql_connection import connect_mssql
 from .utils import get_cleanup_statement, get_select_statement
-
-from .bcp_resource import BCPResource
-
-from sqlalchemy import URL
 
 
 class BCPIOManagerCore(ConfigurableIOManager, ABC):
@@ -141,16 +140,16 @@ class BCPIOManagerCore(ConfigurableIOManager, ABC):
         meta_schema = TableSchema(columns=meta_tbl)
 
         context.add_output_metadata(
-            dict(
-                query=get_select_statement(
+            {
+                "query": get_select_statement(
                     table,
                     schema,
                     context,
                     (context.definition_metadata or {}).get("columns"),
                 ),
-                uuid_query=f"SELECT * FROM {schema}.{table} WHERE load_uuid = '{uuid}'",
-                row_count=row_count,
-            )
+                "uuid_query": f"SELECT * FROM {schema}.{table} WHERE load_uuid = '{uuid}'",
+                "row_count": row_count,
+            }
             | {"dagster/column_schema": meta_schema}
             | schema_deltas
         )

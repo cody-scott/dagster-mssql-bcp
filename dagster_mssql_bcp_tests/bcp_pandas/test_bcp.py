@@ -1,6 +1,7 @@
 import os
 import tempfile
 from contextlib import contextmanager
+from unittest.mock import MagicMock
 
 import pandas as pd
 import pandas.testing as pl_testing
@@ -8,11 +9,9 @@ import pendulum
 import pytest
 from sqlalchemy import URL, create_engine, text
 
+from dagster_mssql_bcp.bcp_core import BCPConnectionConfig, bcp_core
 from dagster_mssql_bcp.bcp_core.asset_schema import AssetSchema
 from dagster_mssql_bcp.bcp_pandas import pandas_mssql_bcp
-
-from dagster_mssql_bcp.bcp_core import bcp_core, BCPConnectionConfig
-from unittest.mock import MagicMock
 
 
 class TestPandasBCP:
@@ -56,13 +55,13 @@ class TestPandasBCP:
             yield conn
 
     def get_database_connection(self) -> dict[str, str]:
-        db_config = dict(
-            host=os.getenv("TARGET_DB__HOST", ""),
-            port=os.getenv("TARGET_DB__PORT", "1433"),
-            database=os.getenv("TARGET_DB__DATABASE", ""),
-            username=os.getenv("TARGET_DB__USERNAME", ""),
-            password=os.getenv("TARGET_DB__PASSWORD", ""),
-        )
+        db_config = {
+            "host": os.getenv("TARGET_DB__HOST", ""),
+            "port": os.getenv("TARGET_DB__PORT", "1433"),
+            "database": os.getenv("TARGET_DB__DATABASE", ""),
+            "username": os.getenv("TARGET_DB__USERNAME", ""),
+            "password": os.getenv("TARGET_DB__PASSWORD", ""),
+        }
 
         return db_config
 
@@ -431,7 +430,7 @@ class TestPandasBCP:
         bcp_core.get_dagster_logger = logger_mock
 
         asset_schema_obj = pandas_mssql_bcp.AssetSchema(
-            [{"name": f"c_{_}", "type": "BIGINT"} for _ in range(0, 20)]
+            [{"name": f"c_{_}", "type": "BIGINT"} for _ in range(20)]
             + [
                 {
                     "name": "column_that_is_too_long",
@@ -446,7 +445,7 @@ class TestPandasBCP:
 
         df = pd.DataFrame(
             [data_set],
-            columns=[f"c_{_}" for _ in range(0, 20)]
+            columns=[f"c_{_}" for _ in range(20)]
             + ["column_that_is_too_long"]
             + [f"c_{_}" for _ in range(30, 40)],
         )
@@ -462,7 +461,7 @@ class TestPandasBCP:
                 [(schema, table), (schema, "test_table_3_too_long2_uuid_table")],
             )
 
-        with pytest.raises(RuntimeError) as e:
+        with pytest.raises(RuntimeError):
             io.load_bcp(
                 data=df,
                 schema=schema,

@@ -1,8 +1,9 @@
 import dagster as dg
+
 from dagster_mssql_bcp.bcp_core.bcp_core import (
+    AssetSchema,
     BCPConnectionConfig,
     BCPCore,
-    AssetSchema,
 )
 
 
