@@ -298,3 +298,32 @@ def test_get_select_statement_hostile_names(output_context__no_partitions_mock):
         "x'; DROP TABLE dbo.canary; --", "o'neil", output_context__no_partitions_mock
     )
     assert result == "SELECT * FROM [o'neil].[x'; DROP TABLE dbo.canary; --]"
+
+
+@pytest.mark.parametrize("sql_type", ["NVARCHAR", "varchar"])
+def test_time_window_text_column_compares_as_string(
+    output_context__time_partition, sql_type
+):
+    ctx = output_context__time_partition
+    ctx.definition_metadata = {
+        "partition_expr": "sample_field",
+        "asset_schema": [{"name": "Sample_Field", "type": sql_type, "length": 20}],
+    }
+    assert utils.get_select_statement("t", "s", ctx) == (
+        "SELECT * FROM [s].[t] WHERE [sample_field] >= N'2020-01-01 00:00:00'"
+        " AND [sample_field] < N'2020-01-02 00:00:00'"
+    )
+    _, params = utils.get_cleanup_statement("t", "s", ctx)
+    assert params == ["s", "t", "2020-01-01 00:00:00", "2020-01-02 00:00:00"]
+
+
+def test_time_window_datetime_column_compares_as_datetime(
+    output_context__time_partition,
+):
+    ctx = output_context__time_partition
+    ctx.definition_metadata = {
+        "partition_expr": "sample_field",
+        "asset_schema": [{"name": "sample_field", "type": "DATETIME2"}],
+    }
+    _, params = utils.get_cleanup_statement("t", "s", ctx)
+    assert params == ["s", "t", datetime(2020, 1, 1), datetime(2020, 1, 2)]

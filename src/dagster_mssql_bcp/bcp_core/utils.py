@@ -11,6 +11,7 @@ from dagster import (
     TimeWindowPartitionsDefinition,
 )
 
+from .asset_schema import AssetSchema
 from .sql_safety import (
     naive_datetime,
     quote_identifier,
@@ -121,14 +122,18 @@ def _partition_conditions(context) -> list[_Condition]:
 
             if isinstance(_.partitions_def, TimeWindowPartitionsDefinition):
                 results += _time_window_conditions(
-                    context.asset_partitions_time_window, field_name
+                    context.asset_partitions_time_window,
+                    field_name,
+                    _is_text_column(context, field_name),
                 )
             else:
                 results.append(_static_condition(keys.get(_.name), field_name))
 
     elif isinstance(context.asset_partitions_def, TimeWindowPartitionsDefinition):
         results += _time_window_conditions(
-            context.asset_partitions_time_window, partition_expr
+            context.asset_partitions_time_window,
+            partition_expr,
+            _is_text_column(context, partition_expr),
         )
 
     elif isinstance(
@@ -143,11 +148,36 @@ def _partition_conditions(context) -> list[_Condition]:
     return results
 
 
+# how time window bounds are written for a text partition column, as the
+# string-formatted SQL before step 3 of #72 wrote them
+_TEXT_DATETIME_FORMAT = "%Y-%m-%d %H:%M:%S"
+
+
+def _is_text_column(context, column: str) -> bool:
+    """Whether the asset schema in the context's metadata declares ``column``
+    as ``VARCHAR`` or ``NVARCHAR``, compared ignoring case. ``False`` when
+    there is no asset schema.
+    """
+    asset_schema = (context.definition_metadata or {}).get("asset_schema")
+    if isinstance(asset_schema, list):
+        asset_schema = AssetSchema(asset_schema)
+    if not isinstance(asset_schema, AssetSchema):
+        return False
+    return column.casefold() in {
+        _.casefold() for _ in asset_schema.get_text_columns()
+    }
+
+
 def _time_window_conditions(
-    time_window: tuple[datetime, datetime], time_column: str
+    time_window: tuple[datetime, datetime], time_column: str, as_text: bool = False
 ) -> list[_Condition]:
-    """``time_column >= start AND time_column < end``, with the bounds kept
-    as ``datetime`` objects so they are never parsed from strings.
+    """``time_column >= start AND time_column < end``.
+
+    The bounds are kept as ``datetime`` objects, so they are never parsed
+    from strings and compare as datetimes. For a text column (``as_text``)
+    they are ``YYYY-MM-DD HH:MM:SS`` strings instead and compare as strings:
+    comparing to a datetime would convert every stored value, and one value
+    that does not convert would fail the whole statement.
     """
     start_dt, end_dt = time_window
     for bound in (start_dt, end_dt):
@@ -156,10 +186,13 @@ def _time_window_conditions(
                 f"Time window bounds must be datetimes, got {type(bound).__name__}"
             )
     column = quote_identifier(time_column, "partition_expr")
-    return [
-        (column, ">=", naive_datetime(start_dt)),
-        (column, "<", naive_datetime(end_dt)),
-    ]
+    start, end = naive_datetime(start_dt), naive_datetime(end_dt)
+    if as_text:
+        return [
+            (column, ">=", start.strftime(_TEXT_DATETIME_FORMAT)),
+            (column, "<", end.strftime(_TEXT_DATETIME_FORMAT)),
+        ]
+    return [(column, ">=", start), (column, "<", end)]
 
 
 def _static_condition(value, column: str) -> _Condition:

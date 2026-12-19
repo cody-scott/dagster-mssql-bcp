@@ -456,6 +456,12 @@ class AssetSchema:
 
         return AssetSchema(result_schema)
 
+    def exclude_from_hash(self, name: str) -> None:
+        """Set ``hash: False`` on the column named ``name``, compared ignoring case."""
+        for column in self.schema:
+            if self._resolve_name(column).casefold() == name.casefold():
+                column["hash"] = False
+
     def add_column(self, column: dict):
         # validate before changing self.schema, so a rejected column is not kept
         AssetSchema(self.schema + [column])

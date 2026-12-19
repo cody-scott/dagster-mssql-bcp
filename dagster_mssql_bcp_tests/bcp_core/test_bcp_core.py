@@ -355,3 +355,54 @@ def test_parse_bcp_args_quotes_config_values():
         "-d", "stage; touch /tmp/pwned",
         "-S", "localhost,1433",
     ]
+
+
+class TestMetaColumnsNotHashed:
+    def test_matched_meta_columns_left_out_of_hash(self, engine):
+        schema = AssetSchema(
+            [
+                {"name": "id", "type": "BIGINT"},
+                {"name": "LOAD_UUID", "type": "NVARCHAR", "length": 200},
+                {"name": "load_datetime", "type": "DATETIME2"},
+                {"name": "Row_Hash", "type": "NVARCHAR", "length": 32},
+            ]
+        )
+        engine._add_meta_to_asset_schema(schema, True, True, True)
+        assert schema.get_hash_columns() == ["id"]
+
+    def test_disabled_meta_column_is_ordinary_data(self, engine):
+        # with add_load_uuid off, a load_uuid column is the user's own data
+        schema = AssetSchema(
+            [
+                {"name": "id", "type": "BIGINT"},
+                {"name": "load_uuid", "type": "NVARCHAR", "length": 200},
+            ]
+        )
+        engine._add_meta_to_asset_schema(schema, False, False, False)
+        assert schema.get_hash_columns() == ["id", "load_uuid"]
+
+
+def test_bcp_command_logged_without_password(config, monkeypatch):
+    from dagster_mssql_bcp.bcp_core import bcp_core
+
+    config.password = "s3cret-pw"
+    engine = PolarsBCP(config=config)
+    logged, run = [], []
+    monkeypatch.setattr(
+        bcp_core.BCPLogger, "info", lambda self, msg, *a, **k: logged.append(msg)
+    )
+
+    def fake_execute(command, output_logging, log, log_shell_command=True):
+        run.append((command, log_shell_command))
+        return ("", 0)
+
+    monkeypatch.setattr(bcp_core, "execute_shell_command", fake_execute)
+    # the real -r value holds a newline, which the logger's own regex
+    # cannot mask across
+    engine._run_bcp("bcp [s].[t] format nul", {"-r": '"\n"', "-f": '"x.fmt"'})
+
+    [(command, log_shell_command)] = run
+    assert "s3cret-pw" in command
+    assert log_shell_command is False
+    assert "s3cret-pw" not in "".join(logged)
+    assert "-P ***" in "".join(logged)

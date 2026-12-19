@@ -563,34 +563,23 @@ class BCPCore:
         def missing(name: str) -> bool:
             return name.casefold() not in schema_columns
 
-        if add_row_hash and missing(self.config.row_hash_column_name):
-            asset_schema.add_column(
-                {
-                    "name": self.config.row_hash_column_name,
-                    "type": "NVARCHAR",
-                    "length": 200,
-                    "hash": False,
-                }
-            )
-
-        if add_load_uuid and missing(self.config.load_uuid_column_name):
-            asset_schema.add_column(
-                {
-                    "name": self.config.load_uuid_column_name,
-                    "type": "NVARCHAR",
-                    "length": 200,
-                    "hash": False,
-                }
-            )
-
-        if add_load_datetime and missing(self.config.load_datetime_column_name):
-            asset_schema.add_column(
-                {
-                    "name": self.config.load_datetime_column_name,
-                    "type": "DATETIME2",
-                    "hash": False,
-                }
-            )
+        meta_columns = [
+            (add_row_hash, self.config.row_hash_column_name, "NVARCHAR", 200),
+            (add_load_uuid, self.config.load_uuid_column_name, "NVARCHAR", 200),
+            (add_load_datetime, self.config.load_datetime_column_name, "DATETIME2", None),
+        ]
+        for add, name, sql_type, length in meta_columns:
+            if not add:
+                continue
+            if missing(name):
+                column = {"name": name, "type": sql_type, "hash": False}
+                if length is not None:
+                    column["length"] = length
+                asset_schema.add_column(column)
+            else:
+                # the asset schema's own column is the meta column: its value
+                # changes on every load, so it must never be part of the hash
+                asset_schema.exclude_from_hash(name)
         return asset_schema
 
     def _create_target_tables(
@@ -924,13 +913,18 @@ class BCPCore:
         """
         raise NotImplementedError
 
-    def _parse_bcp_args(self, additional_args: dict[str, str]):
+    def _parse_bcp_args(
+        self, additional_args: dict[str, str], mask_password: bool = False
+    ):
         """
         Parses and constructs BCP (Bulk Copy Program) command-line arguments.
         Args:
             additional_args (dict[str, str]): Additional BCP arguments to include.
         Returns:
-            dict[str, str]: A dictionary of BCP arguments with their corresponding values.
+            mask_password (bool): Write ``***`` in place of the ``-P`` value,
+                for logging the command.
+        Returns:
+            str: The BCP arguments, joined into one command-line string.
         """
 
         bcp_args = {}
@@ -945,9 +939,25 @@ class BCPCore:
 
         bcp_args = bcp_args | additional_args
         bcp_args = bcp_args | self.config.bcp_arguments
+        if mask_password and "-P" in bcp_args:
+            bcp_args["-P"] = "***"
 
         bcp_args_str = " ".join([f"{_} {bcp_args[_]}" for _ in bcp_args])
         return bcp_args_str
+
+    def _run_bcp(self, command: str, additional_args: dict[str, str]):
+        """Run ``command`` followed by the bcp arguments.
+
+        The command is logged with the password masked: the shell helper's
+        own logging would write it out in full.
+        """
+        logger = BCPLogger("BCP")
+        masked_args = self._parse_bcp_args(additional_args, mask_password=True)
+        logger.info(f"Running command:\n{command} {masked_args}")
+        args = self._parse_bcp_args(additional_args)
+        return execute_shell_command(
+            f"{command} {args}", "STREAM", logger, log_shell_command=False
+        )
 
     def _generate_format_file(self, schema: str, table: str, format_file_path: Path):
         """
@@ -968,12 +978,11 @@ class BCPCore:
             "-r": '"\n"',
             "-f": f'"{format_file_path!s}"',
         }
-        args_str = self._parse_bcp_args(bcp_args)
-
         # This generates a format file for the bcp command
         table_arg = _shell_argument(quote_qualified((schema, "schema"), (table, "table")))
-        format_cmd = f"""{self.config.bcp_path} {table_arg} format nul {args_str}"""
-        result = execute_shell_command(format_cmd, "STREAM", BCPLogger("BCP"))
+        result = self._run_bcp(
+            f"{self.config.bcp_path} {table_arg} format nul", bcp_args
+        )
         if result[1] != 0:
             get_dagster_logger().error(result[0])
             raise RuntimeError("Non-zero exit code for bcp format file generation")
@@ -1047,14 +1056,12 @@ class BCPCore:
                 "-F": 2,
                 "-b": 5000,
             }
-            args_str = self._parse_bcp_args(bcp_args)
-
             table_arg = _shell_argument(
                 quote_qualified((schema, "schema"), (bcp_table, "table"))
             )
-            insert_cmd = f"""{self.config.bcp_path} {table_arg} in "{csv_file_path}" {args_str}"""
-
-            results = execute_shell_command(insert_cmd, "STREAM", BCPLogger("BCP"))
+            results = self._run_bcp(
+                f'{self.config.bcp_path} {table_arg} in "{csv_file_path}"', bcp_args
+            )
             if "Error" in results[0]:
                 get_dagster_logger().error(results[0])
                 raise RuntimeError("BCP failure")

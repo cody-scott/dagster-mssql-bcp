@@ -64,7 +64,7 @@ A name is rejected with a `ValueError` if it is empty, longer than 128 character
 
 Any other character is allowed: spaces, brackets, quotes, semicolons and non-ASCII letters all work, as in `my col`, `a]b`, `o'neil` or `ünï`. Every schema, table and column name is bracket-quoted in the generated SQL (`[a]]b]`, the way T-SQL `QUOTENAME` does it), so a name is only ever used as a name.
 
-Column names must be unique ignoring case, after aliasing: `A` and `a` raise a `ValueError` before anything is created, because SQL Server's default collation treats them as the same column. This applies whatever the database's collation is. The meta columns are compared the same way, so an asset schema column `ROW_HASH` is used as the row hash column (with the default `row_hash_column_name`) and no second one is added.
+Column names must be unique ignoring case, after aliasing: `A` and `a` raise a `ValueError` before anything is created, because SQL Server's default collation treats them as the same column. This applies whatever the database's collation is. The meta columns are compared the same way, so an asset schema column `ROW_HASH` is used as the row hash column (with the default `row_hash_column_name`) and no second one is added. When a meta column is enabled and the asset schema already declares it, that column is left out of the row hash, whatever its `hash` setting, as its value changes on every load.
 
 ```python
 # example

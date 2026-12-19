@@ -58,7 +58,7 @@ metadata={
 }
 ```
 
-Partition keys are matched exactly. Static and dynamic partitions use `[column] = key`, so a key `a_b` only matches `a_b` and not `a-b`. Time windows use `[column] >= start AND [column] < end`, comparing the window's wall-clock times. When writing, the keys are bound parameters. When reading, `load_input` goes through connectorx, which takes no parameters, so the keys are written into the query as escaped literals.
+Partition keys are matched exactly. Static and dynamic partitions use `[column] = key`, so a key `a_b` only matches `a_b` and not `a-b`. Time windows use `[column] >= start AND [column] < end`, comparing the window's wall-clock times. The bounds are compared as datetimes, unless the asset schema declares the partition column as `VARCHAR` or `NVARCHAR`: then they are compared as `YYYY-MM-DD HH:MM:SS` strings, so a stored value that is not a valid datetime does not make the query fail. When writing, the keys are bound parameters. When reading, `load_input` goes through connectorx, which takes no parameters, so the keys are written into the query as escaped literals.
 
 ## BCP Data Requirements
 
