@@ -63,8 +63,19 @@ class AssetSchema:
     )
 
     def __init__(self, schema: list[dict]):
-        self.schema = [copy.deepcopy(_) for _ in schema]
+        self.schema = [self._drop_unset_keys(copy.deepcopy(_)) for _ in schema]
         self.validate_asset_schema()
+
+    @classmethod
+    def _drop_unset_keys(cls, column):
+        """An optional key set to None means the same as leaving it out."""
+        if not isinstance(column, dict):
+            return column  # rejected by _validate_column
+        return {
+            k: v
+            for k, v in column.items()
+            if not (v is None and k in cls._optional_keys)
+        }
 
     def __eq__(self, value: "AssetSchema") -> bool:
         for _ in self.schema:
@@ -91,6 +102,7 @@ class AssetSchema:
             "datetime_format",
         }
     )
+    _optional_keys: ClassVar[frozenset[str]] = allowed_keys - {"name", "type"}
     _bool_keys: ClassVar[tuple[str, ...]] = ("pk", "hash", "identity")
 
     @staticmethod
@@ -123,8 +135,13 @@ class AssetSchema:
             raise ValueError(f"Column type not provided for column: {name}")
         if not isinstance(column_type, str) or column_type.upper() not in cls.allowed_types:
             raise ValueError(f"Invalid data type: {column_type}")
+        column_type = column_type.upper()
 
-        if "length" in column:
+        # length, precision, scale and srid are only checked for the types
+        # that use them; for any other type they are ignored, as documented
+        if "length" in column and column_type in (
+            cls.text_column_types + cls.binary_column_types
+        ):
             length = column["length"]
             is_max = isinstance(length, str) and length.upper() == "MAX"
             if not is_max and not (cls._is_int(length) and length > 0):
@@ -133,6 +150,32 @@ class AssetSchema:
                     "must be an int greater than 0 or 'MAX'"
                 )
 
+        if column_type in cls.decimal_column_types:
+            cls._validate_precision_and_scale(column, name)
+
+        if (
+            "srid" in column
+            and column_type in cls.geo_columns
+            and not cls._is_int(column["srid"])
+        ):
+            raise ValueError(
+                f"Invalid srid {column['srid']!r} for column {name!r}: must be an int"
+            )
+
+        for key in cls._bool_keys:
+            if key in column and not isinstance(column[key], bool):
+                raise ValueError(
+                    f"Invalid {key} {column[key]!r} for column {name!r}: must be a bool"
+                )
+
+        if "datetime_format" in column and not isinstance(column["datetime_format"], str):
+            raise ValueError(
+                f"Invalid datetime_format {column['datetime_format']!r} "
+                f"for column {name!r}: must be a string"
+            )
+
+    @classmethod
+    def _validate_precision_and_scale(cls, column: dict, name: str) -> None:
         precision = column.get("precision")
         if "precision" in column and not (
             cls._is_int(precision) and 1 <= precision <= 38
@@ -152,23 +195,6 @@ class AssetSchema:
                     f"must be an int from 0 to precision ({max_scale})"
                 )
 
-        if "srid" in column and not cls._is_int(column["srid"]):
-            raise ValueError(
-                f"Invalid srid {column['srid']!r} for column {name!r}: must be an int"
-            )
-
-        for key in cls._bool_keys:
-            if key in column and not isinstance(column[key], bool):
-                raise ValueError(
-                    f"Invalid {key} {column[key]!r} for column {name!r}: must be a bool"
-                )
-
-        if "datetime_format" in column and not isinstance(column["datetime_format"], str):
-            raise ValueError(
-                f"Invalid datetime_format {column['datetime_format']!r} "
-                f"for column {name!r}: must be a string"
-            )
-
     def validate_asset_schema(self):
         """Validates the asset schema:
 
@@ -183,10 +209,8 @@ class AssetSchema:
         columns = {}
         for column in self.schema:
             self._validate_column(column)
-            column_name = column["name"]
             alias_name = column.get("alias")
-            if alias_name is not None:
-                column_name = alias_name
+            column_name = self._resolve_name(column)
 
             if column_name in columns:
                 msg = f"Duplicate column name: {column['name']}"
@@ -279,7 +303,7 @@ class AssetSchema:
                 continue
 
             column_name = self._resolve_name(column)
-            column_type = column.get('type')
+            column_type = self._resolve_type(column)
             if column_type in self._recastable_columns:
                 result.append(f"""
                             (
@@ -404,4 +428,4 @@ class AssetSchema:
     def add_column(self, column: dict):
         # validate before changing self.schema, so a rejected column is not kept
         AssetSchema(self.schema + [column])
-        self.schema.append(column)
+        self.schema.append(self._drop_unset_keys(copy.deepcopy(column)))

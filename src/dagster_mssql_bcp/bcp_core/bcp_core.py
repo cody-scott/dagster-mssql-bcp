@@ -98,7 +98,11 @@ class BCPConnectionConfig(pydantic.BaseModel):
 
     @model_validator(mode="after")
     def validate_identifiers(self):
-        """Reject database and column names that cannot be used safely in SQL."""
+        """Reject database and column names that SQL Server cannot use.
+
+        This does not make the names safe to paste into SQL on its own: they
+        must still be quoted with ``quote_identifier`` where they are used.
+        """
         validate_identifier(self.database, "database")
         validate_identifier(self.staging_database, "staging_database")
         validate_identifier(self.row_hash_column_name, "row_hash_column_name")

@@ -446,7 +446,7 @@ class TestAssetSchemaValidation:
     def test_valid_length(self, length):
         asset_schema.AssetSchema([{"name": "a", "type": "NVARCHAR", "length": length}])
 
-    @pytest.mark.parametrize("length", [0, -1, "10", "10); DROP TABLE t; --", 1.5, True, None])
+    @pytest.mark.parametrize("length", [0, -1, "10", "10); DROP TABLE t; --", 1.5, True])
     def test_invalid_length(self, length):
         with pytest.raises(ValueError, match="Invalid length"):
             asset_schema.AssetSchema(
@@ -512,3 +512,47 @@ class TestAssetSchemaValidation:
         # the rejected column is not kept
         assert schema.schema == [{"name": "a", "type": "INT"}]
         schema.validate_asset_schema()
+
+    @pytest.mark.parametrize(
+        "key", ["alias", "length", "precision", "scale", "srid", "pk", "hash",
+                "identity", "datetime_format"],
+    )
+    def test_optional_key_set_to_none_is_unset(self, key):
+        schema = asset_schema.AssetSchema([{"name": "a", "type": "DECIMAL", key: None}])
+        assert schema.schema == [{"name": "a", "type": "DECIMAL"}]
+        assert schema.get_columns() == ["a"]
+        assert schema.get_sql_columns() == ['"a" DECIMAL(18, 0)']
+
+    def test_add_column_drops_unset_keys(self):
+        schema = asset_schema.AssetSchema([{"name": "a", "type": "INT"}])
+        schema.add_column({"name": "b", "alias": None, "type": "NVARCHAR", "length": None})
+        assert schema.get_columns() == ["a", "b"]
+        assert schema.get_sql_columns() == ['"a" INT', '"b" NVARCHAR(MAX)']
+
+    @pytest.mark.parametrize(
+        "column",
+        [
+            {"name": "a", "type": "FLOAT", "precision": 53},
+            {"name": "a", "type": "DATETIME2", "precision": 7, "scale": 99},
+            {"name": "a", "type": "INT", "length": 0},
+            {"name": "a", "type": "INT", "srid": "x"},
+        ],
+    )
+    def test_attributes_ignored_for_types_that_do_not_use_them(self, column):
+        schema = asset_schema.AssetSchema([column])
+        assert schema.get_sql_columns() == [f'"a" {column["type"]}']
+
+    def test_invalid_length_rejected_for_binary(self):
+        with pytest.raises(ValueError, match="Invalid length"):
+            asset_schema.AssetSchema([{"name": "a", "type": "VARBINARY", "length": 0}])
+
+    def test_sql_columns_with_cast_ignores_type_case(self):
+        schema = asset_schema.AssetSchema(
+            [
+                {"name": "x", "type": "xml"},
+                {"name": "g", "type": "geography", "srid": 4326},
+            ]
+        )
+        xml_sql, geo_sql = schema.get_sql_columns_with_cast()
+        assert "CAST(" in xml_sql and "AS XML" in xml_sql
+        assert geo_sql == "GEOGRAPHY::STGeomFromWKB(g, 4326) AS g"

@@ -15,6 +15,20 @@ import uuid as _uuid
 # SQL Server identifiers are ``sysname``, i.e. ``nvarchar(128)``.
 MAX_IDENTIFIER_LENGTH = 128
 
+# Unicode categories that are never allowed in a name: control characters,
+# line and paragraph separators, lone surrogates, and invisible format
+# characters (bidi overrides, zero-width space, byte order mark...).
+_REJECTED_CATEGORIES = {
+    "Cc": "a control character",
+    "Zl": "a line separator",
+    "Zp": "a paragraph separator",
+    "Cs": "a lone surrogate",
+    "Cf": "an invisible formatting character",
+}
+# Format characters that real names need: zero-width non-joiner (Persian,
+# Indic scripts) and zero-width joiner (emoji sequences).
+_ALLOWED_FORMAT_CHARACTERS = {"\u200c", "\u200d"}
+
 
 def _utf16_length(value: str) -> int:
     """Length in UTF-16 code units, which is how ``nvarchar`` counts."""
@@ -26,25 +40,31 @@ def validate_identifier(name: str, kind: str = "identifier") -> str:
 
     Raises ``ValueError`` naming ``kind`` (``table``, ``schema``, ``column``...)
     when the name is not a string, is empty, is longer than 128 characters,
-    or contains a NUL or any other control character (tab and newline included).
+    or contains a NUL or any other control character (tab and newline
+    included), a line or paragraph separator, a lone surrogate, or an
+    invisible formatting character such as a bidi override or zero-width
+    space. Zero-width joiner and non-joiner are allowed.
     """
     if not isinstance(name, str):
         # ValueError, not TypeError: pydantic validators only convert ValueError
         raise ValueError(f"Invalid {kind} name {name!r}: must be a string")  # noqa: TRY004
     if name == "":
         raise ValueError(f"Invalid {kind} name {name!r}: is empty")
+    # check characters first: a lone surrogate cannot be encoded to UTF-16
+    for char in name:
+        if char == "\x00":
+            raise ValueError(f"Invalid {kind} name {name!r}: contains a NUL character")
+        category = unicodedata.category(char)
+        if category in _REJECTED_CATEGORIES and char not in _ALLOWED_FORMAT_CHARACTERS:
+            raise ValueError(
+                f"Invalid {kind} name {name!r}: contains "
+                f"{_REJECTED_CATEGORIES[category]}"
+            )
     if _utf16_length(name) > MAX_IDENTIFIER_LENGTH:
         raise ValueError(
             f"Invalid {kind} name {name!r}: longer than "
             f"{MAX_IDENTIFIER_LENGTH} characters"
         )
-    for char in name:
-        if char == "\x00":
-            raise ValueError(f"Invalid {kind} name {name!r}: contains a NUL character")
-        if unicodedata.category(char) == "Cc":
-            raise ValueError(
-                f"Invalid {kind} name {name!r}: contains a control character"
-            )
     return name
 
 

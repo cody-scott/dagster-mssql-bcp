@@ -54,11 +54,13 @@ The `Asset Schema` is a non-empty list of dictionaries that describe the data yo
 | `pk` | `bool` | no | `False` | Accepted for compatibility; not used by the loader yet. |
 | `datetime_format` | `str` | no | | Format of a string datetime column, used when processing. Newer polars versions raise an error when timezones are not specified or formatted. |
 
-Values must have exactly these types: `"18"` is not a valid `precision`, and `1` is not a valid `hash`.
+Values must have exactly these types: `"18"` is not a valid `precision`, and `1` is not a valid `hash`. Setting an optional key to `None` is the same as leaving it out, so its default applies.
+
+`length`, `precision`, `scale` and `srid` are only checked for the types that use them. For any other type they are ignored, so `{'name': 'f', 'type': 'FLOAT', 'precision': 53}` is accepted and creates a plain `FLOAT` column.
 
 ### Column names
 
-A name is rejected with a `ValueError` if it is empty, longer than 128 characters, or contains a control character (tab and newline included) or NUL. The same rule applies to the `database`, `staging_database` and `*_column_name` resource settings, which are checked when the resource is built.
+A name is rejected with a `ValueError` if it is empty, longer than 128 characters, or contains a control character (tab and newline included), NUL, a line or paragraph separator (U+2028, U+2029), or an invisible formatting character such as a bidi override (U+202E), zero-width space (U+200B) or byte order mark (U+FEFF). Zero-width joiner and non-joiner (U+200D, U+200C) are allowed, because emoji and some scripts need them. The same rule applies to the `database`, `staging_database` and `*_column_name` resource settings, which are checked when the resource is built.
 
 Names are not yet quoted in the generated SQL, so for now keep to names made of letters, digits and underscores. Names with spaces, brackets or quotes pass validation but are not supported until quoting is added.
 

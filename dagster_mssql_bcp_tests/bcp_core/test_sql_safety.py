@@ -39,6 +39,12 @@ def test_quote_identifier(name, expected):
         ("a\rb", "contains a control character"),
         ("a\x7fb", "contains a control character"),
         ("a\x00b", "contains a NUL character"),
+        ("a\u2028b", "contains a line separator"),
+        ("a\u2029b", "contains a paragraph separator"),
+        ("adm\u202ein", "contains an invisible formatting character"),
+        ("a\u200bb", "contains an invisible formatting character"),
+        ("\ufeffa", "contains an invisible formatting character"),
+        ("a\ud800b", "contains a lone surrogate"),
         (None, "must be a string"),
         (1, "must be a string"),
     ],
@@ -48,6 +54,18 @@ def test_validate_identifier_rejects(name, reason):
         validate_identifier(name, "table")  # type: ignore[arg-type]
     assert str(exc.value).startswith("Invalid table name")
     assert reason in str(exc.value)
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "\U0001f468\u200d\U0001f469\u200d\U0001f467",  # family emoji, joined by ZWJ
+        "\u0645\u06cc\u200c\u062e\u0648\u0627\u0645",  # Persian word with ZWNJ
+        "\U0001f600",
+    ],
+)
+def test_validate_identifier_allows_joiners_and_emoji(name):
+    assert validate_identifier(name, "table") == name
 
 
 def test_validate_identifier_error_message():
