@@ -58,7 +58,9 @@ Values must have exactly these types: `"18"` is not a valid `precision`, and `1`
 
 ### Column names
 
-`name` and `alias` may be any SQL Server name: spaces, dashes, quotes and non-ASCII characters are allowed. A name is rejected with a `ValueError` if it is empty, longer than 128 characters, or contains a control character (tab and newline included) or NUL. The same rule applies to the `database`, `staging_database` and `*_column_name` resource settings, which are checked when the resource is built.
+A name is rejected with a `ValueError` if it is empty, longer than 128 characters, or contains a control character (tab and newline included) or NUL. The same rule applies to the `database`, `staging_database` and `*_column_name` resource settings, which are checked when the resource is built.
+
+Names are not yet quoted in the generated SQL, so for now keep to names made of letters, digits and underscores. Names with spaces, brackets or quotes pass validation but are not supported until quoting is added.
 
 ```python
 # example

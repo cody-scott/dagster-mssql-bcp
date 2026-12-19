@@ -81,7 +81,8 @@ class BCPConnectionConfig(pydantic.BaseModel):
     @model_validator(mode="before")
     @classmethod
     def set_staging_database(cls, data: Any):
-        if data.get('staging_database') is None:
+        # "" is the field default, so treat it as unset too
+        if not data.get('staging_database'):
             data['staging_database'] = data.get('database')
         
         new_bcp = {}

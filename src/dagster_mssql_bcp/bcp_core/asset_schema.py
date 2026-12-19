@@ -346,7 +346,7 @@ class AssetSchema:
         connection: Connection, schema: str, table: str, exclude_columns: list[str] | None = None
     ) -> "AssetSchema | None":
         exclude_columns = exclude_columns or []
-        sql_logic = f"""
+        sql_logic = """
         SELECT 
             column_name,
             data_type,
@@ -355,10 +355,12 @@ class AssetSchema:
             numeric_scale
         FROM 
             INFORMATION_SCHEMA.columns
-        WHERE table_schema = '{schema}' and TABLE_NAME = '{table}'
+        WHERE table_schema = :schema and TABLE_NAME = :table
         """
 
-        cursor = connection.execute(text(sql_logic))
+        cursor = connection.execute(
+            text(sql_logic), {"schema": schema, "table": table}
+        )
         result = cursor.fetchall()
         if len(result) == 0:
             return None
@@ -400,5 +402,6 @@ class AssetSchema:
         return AssetSchema(result_schema)
 
     def add_column(self, column: dict):
+        # validate before changing self.schema, so a rejected column is not kept
+        AssetSchema(self.schema + [column])
         self.schema.append(column)
-        self.validate_asset_schema()

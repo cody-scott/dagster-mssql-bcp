@@ -274,6 +274,14 @@ class TestAssetSchema:
 
         assert asset_schema_obj == expected_schema
 
+    def test_get_asset_schema_from_db_binds_values(self):
+        # a quote in the name must not break or inject into the lookup
+        with self.connect_mssql() as connection:
+            result = asset_schema.AssetSchema.get_asset_schema_from_db(
+                connection, "dbo", "x' OR 1=1 --"
+            )
+        assert result is None
+
     def test_add_column(self):
         schema = asset_schema.AssetSchema(
             [
@@ -501,3 +509,6 @@ class TestAssetSchemaValidation:
         schema = asset_schema.AssetSchema([{"name": "a", "type": "INT"}])
         with pytest.raises(ValueError, match="Invalid column name"):
             schema.add_column({"name": "b\n", "type": "INT"})
+        # the rejected column is not kept
+        assert schema.schema == [{"name": "a", "type": "INT"}]
+        schema.validate_asset_schema()
