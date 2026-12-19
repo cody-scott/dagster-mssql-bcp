@@ -274,6 +274,14 @@ class TestAssetSchema:
 
         assert asset_schema_obj == expected_schema
 
+    def test_get_asset_schema_from_db_binds_values(self):
+        # a quote in the name must not break or inject into the lookup
+        with self.connect_mssql() as connection:
+            result = asset_schema.AssetSchema.get_asset_schema_from_db(
+                connection, "dbo", "x' OR 1=1 --"
+            )
+        assert result is None
+
     def test_add_column(self):
         schema = asset_schema.AssetSchema(
             [
@@ -376,3 +384,175 @@ class TestAssetSchema:
             '"a" NVARCHAR(100)',
             '"b" VARBINARY(MAX)',
         ]
+
+class TestAssetSchemaValidation:
+    def test_empty_schema_rejected(self):
+        with pytest.raises(ValueError, match="asset schema is empty"):
+            asset_schema.AssetSchema([])
+
+    def test_unknown_key_rejected(self):
+        with pytest.raises(ValueError, match="unknown key 'precison'"):
+            asset_schema.AssetSchema(
+                [{"name": "amount", "type": "DECIMAL", "precison": 18}]
+            )
+
+    def test_all_known_keys_accepted(self):
+        asset_schema.AssetSchema(
+            [
+                {
+                    "name": "a",
+                    "alias": "b",
+                    "type": "decimal",
+                    "precision": 18,
+                    "scale": 2,
+                    "pk": True,
+                    "hash": False,
+                    "identity": False,
+                },
+                {"name": "g", "type": "GEOGRAPHY", "srid": 4326},
+                {"name": "s", "type": "NVARCHAR", "length": "MAX"},
+                {"name": "d", "type": "DATETIME2", "datetime_format": "%Y-%m-%d"},
+            ]
+        )
+
+    def test_non_dict_column_rejected(self):
+        with pytest.raises(ValueError, match="must be a dict"):
+            asset_schema.AssetSchema(["a"])  # type: ignore[list-item]
+
+    @pytest.mark.parametrize(
+        "name",
+        ["my table", "a]b", "o'neil", "semi;colon", "ünï", "x'; DROP TABLE t; --"],
+    )
+    def test_hostile_but_legal_names_accepted(self, name):
+        asset_schema.AssetSchema([{"name": name, "type": "INT"}])
+        asset_schema.AssetSchema([{"name": "a", "alias": name, "type": "INT"}])
+
+    @pytest.mark.parametrize("name", ["", "a\tb", "a\nb", "a\x00", "a" * 129, 5])
+    def test_invalid_name_rejected(self, name):
+        with pytest.raises(ValueError, match="Invalid column name"):
+            asset_schema.AssetSchema([{"name": name, "type": "INT"}])
+
+    @pytest.mark.parametrize("alias", ["", "a\tb", "a" * 129])
+    def test_invalid_alias_rejected(self, alias):
+        with pytest.raises(ValueError, match="Invalid column alias name"):
+            asset_schema.AssetSchema([{"name": "a", "alias": alias, "type": "INT"}])
+
+    @pytest.mark.parametrize("column_type", ["INVALID", 5, "INT; DROP"])
+    def test_invalid_type_rejected(self, column_type):
+        with pytest.raises(ValueError, match="Invalid data type"):
+            asset_schema.AssetSchema([{"name": "a", "type": column_type}])
+
+    @pytest.mark.parametrize("length", [1, 4000, "MAX", "max"])
+    def test_valid_length(self, length):
+        asset_schema.AssetSchema([{"name": "a", "type": "NVARCHAR", "length": length}])
+
+    @pytest.mark.parametrize("length", [0, -1, "10", "10); DROP TABLE t; --", 1.5, True])
+    def test_invalid_length(self, length):
+        with pytest.raises(ValueError, match="Invalid length"):
+            asset_schema.AssetSchema(
+                [{"name": "a", "type": "NVARCHAR", "length": length}]
+            )
+
+    @pytest.mark.parametrize("precision", [1, 18, 38])
+    def test_valid_precision(self, precision):
+        asset_schema.AssetSchema(
+            [{"name": "a", "type": "DECIMAL", "precision": precision}]
+        )
+
+    @pytest.mark.parametrize("precision", [0, 39, "18", 18.0, True])
+    def test_invalid_precision(self, precision):
+        with pytest.raises(ValueError, match="Invalid precision"):
+            asset_schema.AssetSchema(
+                [{"name": "a", "type": "DECIMAL", "precision": precision}]
+            )
+
+    @pytest.mark.parametrize("precision, scale", [(10, 0), (10, 10), (None, 18)])
+    def test_valid_scale(self, precision, scale):
+        column = {"name": "a", "type": "DECIMAL", "scale": scale}
+        if precision is not None:
+            column["precision"] = precision
+        asset_schema.AssetSchema([column])
+
+    @pytest.mark.parametrize(
+        "precision, scale", [(10, 11), (10, -1), (10, "2"), (None, 19), (10, False)]
+    )
+    def test_invalid_scale(self, precision, scale):
+        column = {"name": "a", "type": "DECIMAL", "scale": scale}
+        if precision is not None:
+            column["precision"] = precision
+        with pytest.raises(ValueError, match="Invalid scale"):
+            asset_schema.AssetSchema([column])
+
+    def test_srid(self):
+        asset_schema.AssetSchema([{"name": "a", "type": "GEOMETRY", "srid": 0}])
+        with pytest.raises(ValueError, match="Invalid srid"):
+            asset_schema.AssetSchema(
+                [{"name": "a", "type": "GEOMETRY", "srid": "4326) --"}]
+            )
+
+    @pytest.mark.parametrize("key", ["pk", "hash", "identity"])
+    def test_bool_keys(self, key):
+        asset_schema.AssetSchema([{"name": "a", "type": "INT", key: True}])
+        asset_schema.AssetSchema([{"name": "a", "type": "INT", key: False}])
+        with pytest.raises(ValueError, match=f"Invalid {key}"):
+            asset_schema.AssetSchema([{"name": "a", "type": "INT", key: "yes"}])
+        with pytest.raises(ValueError, match=f"Invalid {key}"):
+            asset_schema.AssetSchema([{"name": "a", "type": "INT", key: 1}])
+
+    def test_datetime_format_must_be_string(self):
+        with pytest.raises(ValueError, match="Invalid datetime_format"):
+            asset_schema.AssetSchema(
+                [{"name": "a", "type": "DATETIME2", "datetime_format": 5}]
+            )
+
+    def test_add_column_validates(self):
+        schema = asset_schema.AssetSchema([{"name": "a", "type": "INT"}])
+        with pytest.raises(ValueError, match="Invalid column name"):
+            schema.add_column({"name": "b\n", "type": "INT"})
+        # the rejected column is not kept
+        assert schema.schema == [{"name": "a", "type": "INT"}]
+        schema.validate_asset_schema()
+
+    @pytest.mark.parametrize(
+        "key", ["alias", "length", "precision", "scale", "srid", "pk", "hash",
+                "identity", "datetime_format"],
+    )
+    def test_optional_key_set_to_none_is_unset(self, key):
+        schema = asset_schema.AssetSchema([{"name": "a", "type": "DECIMAL", key: None}])
+        assert schema.schema == [{"name": "a", "type": "DECIMAL"}]
+        assert schema.get_columns() == ["a"]
+        assert schema.get_sql_columns() == ['"a" DECIMAL(18, 0)']
+
+    def test_add_column_drops_unset_keys(self):
+        schema = asset_schema.AssetSchema([{"name": "a", "type": "INT"}])
+        schema.add_column({"name": "b", "alias": None, "type": "NVARCHAR", "length": None})
+        assert schema.get_columns() == ["a", "b"]
+        assert schema.get_sql_columns() == ['"a" INT', '"b" NVARCHAR(MAX)']
+
+    @pytest.mark.parametrize(
+        "column",
+        [
+            {"name": "a", "type": "FLOAT", "precision": 53},
+            {"name": "a", "type": "DATETIME2", "precision": 7, "scale": 99},
+            {"name": "a", "type": "INT", "length": 0},
+            {"name": "a", "type": "INT", "srid": "x"},
+        ],
+    )
+    def test_attributes_ignored_for_types_that_do_not_use_them(self, column):
+        schema = asset_schema.AssetSchema([column])
+        assert schema.get_sql_columns() == [f'"a" {column["type"]}']
+
+    def test_invalid_length_rejected_for_binary(self):
+        with pytest.raises(ValueError, match="Invalid length"):
+            asset_schema.AssetSchema([{"name": "a", "type": "VARBINARY", "length": 0}])
+
+    def test_sql_columns_with_cast_ignores_type_case(self):
+        schema = asset_schema.AssetSchema(
+            [
+                {"name": "x", "type": "xml"},
+                {"name": "g", "type": "geography", "srid": 4326},
+            ]
+        )
+        xml_sql, geo_sql = schema.get_sql_columns_with_cast()
+        assert "CAST(" in xml_sql and "AS XML" in xml_sql
+        assert geo_sql == "GEOGRAPHY::STGeomFromWKB(g, 4326) AS g"

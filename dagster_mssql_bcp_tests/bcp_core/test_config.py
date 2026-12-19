@@ -196,3 +196,37 @@ def test_required_fields_are_enforced():
 
     missing_fields = {error["loc"][0] for error in exc_info.value.errors()}
     assert {"host", "port", "database"} <= missing_fields
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "database",
+        "staging_database",
+        "row_hash_column_name",
+        "load_uuid_column_name",
+        "load_datetime_column_name",
+        "identity_column_name",
+    ],
+)
+@pytest.mark.parametrize("value", ["", "a\tb", "a\x00", "a" * 129])
+def test_invalid_identifier_config_rejected(field, value):
+    if field == "staging_database" and value == "":
+        pytest.skip("empty staging_database falls back to database")
+    with pytest.raises(ValidationError, match=f"Invalid {field} name"):
+        make_connection(**{field: value})
+
+
+def test_hostile_but_legal_identifier_config_accepted():
+    conn = make_connection(
+        database="my db]", row_hash_column_name="o'neil hash"
+    )
+    assert conn.database == "my db]"
+    assert conn.staging_database == "my db]"
+    assert conn.row_hash_column_name == "o'neil hash"
+
+
+@pytest.mark.parametrize("value", [None, ""])
+def test_unset_staging_database_falls_back_to_database(value):
+    conn = make_connection(database="main_db", staging_database=value)
+    assert conn.staging_database == "main_db"

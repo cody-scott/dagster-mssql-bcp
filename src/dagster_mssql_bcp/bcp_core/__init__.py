@@ -5,6 +5,12 @@ from .bcp_resource import BCPResource
 from .mssql_connection import (
     connect_mssql,
 )
+from .sql_safety import (
+    quote_identifier,
+    quote_qualified,
+    validate_identifier,
+    validate_uuid,
+)
 from .utils import get_select_statement
 
 __all__ = [
@@ -15,4 +21,8 @@ __all__ = [
     "BCPResource",
     "connect_mssql",
     "get_select_statement",
+    "quote_identifier",
+    "quote_qualified",
+    "validate_identifier",
+    "validate_uuid",
 ]

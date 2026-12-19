@@ -3,52 +3,7 @@ from typing import ClassVar
 
 from sqlalchemy import Connection, text
 
-schema_spec = {
-    "type": "array",
-    "items": {
-        "type": "object",
-        "properties": {
-            "name": {
-                "type": "string",
-                "pattern": "^[A-Za-z][A-Za-z0-9_]*$",
-                "not": {"enum": ["exit"]},
-            },
-            "alias": {
-                "type": "string",
-                "pattern": "^[A-Za-z][A-Za-z0-9_]*$",
-                "not": {"enum": ["exit"]},
-            },
-            "type": {
-                "type": "string",
-                "enum": [
-                    "DATETIME2",
-                    "DATETIME",
-                    "DATETIMEOFFSET",
-                    "DATE",
-                    "TIME",
-                    "VARCHAR",
-                    "NVARCHAR",
-                    "BIT",
-                    "BIGINT",
-                    "INT",
-                    "SMALLINT",
-                    "FLOAT",
-                    "NUMERIC",
-                    "DECIMAL",
-                    "MONEY",
-                    "XML",
-                ],
-            },
-            "length": {"type": "integer"},
-            "precision": {"type": "integer"},
-            "scale": {"type": "integer"},
-            "pk": {"type": "boolean"},
-            "hash": {"type": "boolean"},
-            "datetime_format": {"type": "string"}
-        },
-        "required": ["name"],
-    },
-}
+from .sql_safety import validate_identifier
 
 
 class AssetSchema:
@@ -108,8 +63,19 @@ class AssetSchema:
     )
 
     def __init__(self, schema: list[dict]):
-        self.schema = [copy.deepcopy(_) for _ in schema]
+        self.schema = [self._drop_unset_keys(copy.deepcopy(_)) for _ in schema]
         self.validate_asset_schema()
+
+    @classmethod
+    def _drop_unset_keys(cls, column):
+        """An optional key set to None means the same as leaving it out."""
+        if not isinstance(column, dict):
+            return column  # rejected by _validate_column
+        return {
+            k: v
+            for k, v in column.items()
+            if not (v is None and k in cls._optional_keys)
+        }
 
     def __eq__(self, value: "AssetSchema") -> bool:
         for _ in self.schema:
@@ -121,40 +87,138 @@ class AssetSchema:
                 return False
         return True
 
-    def validate_asset_schema(self):
-        """Validates the asset schema for:
+    allowed_keys: ClassVar[frozenset[str]] = frozenset(
+        {
+            "name",
+            "alias",
+            "type",
+            "length",
+            "precision",
+            "scale",
+            "srid",
+            "pk",
+            "hash",
+            "identity",
+            "datetime_format",
+        }
+    )
+    _optional_keys: ClassVar[frozenset[str]] = allowed_keys - {"name", "type"}
+    _bool_keys: ClassVar[tuple[str, ...]] = ("pk", "hash", "identity")
 
-        all entries have a name
-        all columns have a unique name
-        all columns have a valid type
+    @staticmethod
+    def _is_int(value) -> bool:
+        # bool is a subclass of int, but True is not a valid length
+        return isinstance(value, int) and not isinstance(value, bool)
+
+    @classmethod
+    def _validate_column(cls, column) -> None:
+        if not isinstance(column, dict):
+            # ValueError, not TypeError: every asset schema error is a ValueError
+            raise ValueError(f"Asset schema column must be a dict, got: {column!r}")  # noqa: TRY004
+
+        unknown = sorted(str(k) for k in column if k not in cls.allowed_keys)
+        if unknown:
+            raise ValueError(
+                f"Asset schema column {column.get('name')!r} has unknown key "
+                + ", ".join(repr(k) for k in unknown)
+            )
+
+        if column.get("name") is None:
+            raise ValueError(f"Column name not provided for column: {column}")
+        name = validate_identifier(column["name"], "column")
+
+        if "alias" in column:
+            validate_identifier(column["alias"], "column alias")
+
+        column_type = column.get("type")
+        if column_type is None:
+            raise ValueError(f"Column type not provided for column: {name}")
+        if not isinstance(column_type, str) or column_type.upper() not in cls.allowed_types:
+            raise ValueError(f"Invalid data type: {column_type}")
+        column_type = column_type.upper()
+
+        # length, precision, scale and srid are only checked for the types
+        # that use them; for any other type they are ignored, as documented
+        if "length" in column and column_type in (
+            cls.text_column_types + cls.binary_column_types
+        ):
+            length = column["length"]
+            is_max = isinstance(length, str) and length.upper() == "MAX"
+            if not is_max and not (cls._is_int(length) and length > 0):
+                raise ValueError(
+                    f"Invalid length {length!r} for column {name!r}: "
+                    "must be an int greater than 0 or 'MAX'"
+                )
+
+        if column_type in cls.decimal_column_types:
+            cls._validate_precision_and_scale(column, name)
+
+        if (
+            "srid" in column
+            and column_type in cls.geo_columns
+            and not cls._is_int(column["srid"])
+        ):
+            raise ValueError(
+                f"Invalid srid {column['srid']!r} for column {name!r}: must be an int"
+            )
+
+        for key in cls._bool_keys:
+            if key in column and not isinstance(column[key], bool):
+                raise ValueError(
+                    f"Invalid {key} {column[key]!r} for column {name!r}: must be a bool"
+                )
+
+        if "datetime_format" in column and not isinstance(column["datetime_format"], str):
+            raise ValueError(
+                f"Invalid datetime_format {column['datetime_format']!r} "
+                f"for column {name!r}: must be a string"
+            )
+
+    @classmethod
+    def _validate_precision_and_scale(cls, column: dict, name: str) -> None:
+        precision = column.get("precision")
+        if "precision" in column and not (
+            cls._is_int(precision) and 1 <= precision <= 38
+        ):
+            raise ValueError(
+                f"Invalid precision {precision!r} for column {name!r}: "
+                "must be an int from 1 to 38"
+            )
+
+        if "scale" in column:
+            scale = column["scale"]
+            # default precision is 18, see get_sql_columns_as_dict
+            max_scale = precision if precision is not None else 18
+            if not (cls._is_int(scale) and 0 <= scale <= max_scale):
+                raise ValueError(
+                    f"Invalid scale {scale!r} for column {name!r}: "
+                    f"must be an int from 0 to precision ({max_scale})"
+                )
+
+    def validate_asset_schema(self):
+        """Validates the asset schema:
+
+        the schema is not empty
+        every column only uses known keys, with values of the right type
+        every column has a valid name (and alias) and a supported type
+        all columns have a unique name (after aliasing)
         """
+        if len(self.schema) == 0:
+            raise ValueError("asset schema is empty")
+
         columns = {}
         for column in self.schema:
-            column_name = column.get("name")
+            self._validate_column(column)
             alias_name = column.get("alias")
-            if column_name is None:
-                raise ValueError(
-                    f"Column name not provided for column: {column}")
+            column_name = self._resolve_name(column)
 
-            if alias_name is not None:
-                column_name = alias_name
-
-            column_counter = columns.get(column_name, 0)
-            if column_counter > 0:
+            if column_name in columns:
                 msg = f"Duplicate column name: {column['name']}"
                 if alias_name:
-                    msg += f' alias as {alias_name}'
+                    msg += f" alias as {alias_name}"
                 raise ValueError(msg)
 
             columns[column_name] = 1
-
-            column_type = column.get("type", None)
-            if column_type is None:
-                raise ValueError(
-                    f"Column type not provided for column: {column['name']}")
-
-            if column_type.upper() not in self.allowed_types:
-                raise ValueError(f"Invalid data type: {column['type']}")
 
     @staticmethod
     def _resolve_name(column: dict) -> str:
@@ -239,7 +303,7 @@ class AssetSchema:
                 continue
 
             column_name = self._resolve_name(column)
-            column_type = column.get('type')
+            column_type = self._resolve_type(column)
             if column_type in self._recastable_columns:
                 result.append(f"""
                             (
@@ -306,7 +370,7 @@ class AssetSchema:
         connection: Connection, schema: str, table: str, exclude_columns: list[str] | None = None
     ) -> "AssetSchema | None":
         exclude_columns = exclude_columns or []
-        sql_logic = f"""
+        sql_logic = """
         SELECT 
             column_name,
             data_type,
@@ -315,10 +379,12 @@ class AssetSchema:
             numeric_scale
         FROM 
             INFORMATION_SCHEMA.columns
-        WHERE table_schema = '{schema}' and TABLE_NAME = '{table}'
+        WHERE table_schema = :schema and TABLE_NAME = :table
         """
 
-        cursor = connection.execute(text(sql_logic))
+        cursor = connection.execute(
+            text(sql_logic), {"schema": schema, "table": table}
+        )
         result = cursor.fetchall()
         if len(result) == 0:
             return None
@@ -346,15 +412,20 @@ class AssetSchema:
                 if scale is not None:
                     base_result["scale"] = scale
             elif data_type in AssetSchema.binary_column_types:
-                if str_length is not None:
+                if str_length is not None and str_length != -1:
                     base_result["length"] = str_length
                 else:
                     base_result["length"] = 'MAX'
 
             result_schema.append(base_result)
 
+        if len(result_schema) == 0:
+            # only excluded columns (or none at all); same as no table
+            return None
+
         return AssetSchema(result_schema)
 
     def add_column(self, column: dict):
-        self.schema.append(column)
-        self.validate_asset_schema()
+        # validate before changing self.schema, so a rejected column is not kept
+        AssetSchema(self.schema + [column])
+        self.schema.append(self._drop_unset_keys(copy.deepcopy(column)))

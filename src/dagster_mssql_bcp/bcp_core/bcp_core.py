@@ -18,6 +18,7 @@ from .asset_schema import AssetSchema
 from .bcp_logger import BCPLogger
 from .mssql_connection import connect_mssql
 from .shell import execute as execute_shell_command
+from .sql_safety import validate_identifier
 
 
 def _convert_query_props_to_string(query_props):
@@ -80,7 +81,8 @@ class BCPConnectionConfig(pydantic.BaseModel):
     @model_validator(mode="before")
     @classmethod
     def set_staging_database(cls, data: Any):
-        if data.get('staging_database') is None:
+        # "" is the field default, so treat it as unset too
+        if not data.get('staging_database'):
             data['staging_database'] = data.get('database')
         
         new_bcp = {}
@@ -93,6 +95,23 @@ class BCPConnectionConfig(pydantic.BaseModel):
             
         data['bcp_arguments'] = new_bcp
         return data
+
+    @model_validator(mode="after")
+    def validate_identifiers(self):
+        """Reject database and column names that SQL Server cannot use.
+
+        This does not make the names safe to paste into SQL on its own: they
+        must still be quoted with ``quote_identifier`` where they are used.
+        """
+        validate_identifier(self.database, "database")
+        validate_identifier(self.staging_database, "staging_database")
+        validate_identifier(self.row_hash_column_name, "row_hash_column_name")
+        validate_identifier(self.load_uuid_column_name, "load_uuid_column_name")
+        validate_identifier(
+            self.load_datetime_column_name, "load_datetime_column_name"
+        )
+        validate_identifier(self.identity_column_name, "identity_column_name")
+        return self
 
     @property
     def config(self):
