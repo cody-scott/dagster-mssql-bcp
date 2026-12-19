@@ -38,27 +38,37 @@ def my_bcp_table():
 
 ## Asset Schema
 
-The `Asset Schema` is a list of dictionaries that describe the data you are loading. Each dictionary in the list should have the following keys:
+The `Asset Schema` is a non-empty list of dictionaries that describe the data you are loading. Each dictionary describes one column and may only use the keys below. An unknown key (for example a typo such as `precison`) raises a `ValueError`, as does an empty schema.
 
-* `name`: str -> The name of the column in the data.
-* `alias`: str | None -> Optional alias to rename the column to. If not present, the column will not be renamed and `name` will be applied.
-* `type`: str -> The SQL type of the column in the data, such as `NVARCHAR`, `BIGINT`, `FLOAT`, `DATETIME2`, etc.
-* `length`: int -> If the column is a string, the length of the string. If not a string, this key is ignored. Default is `MAX`
-* `precision`: int -> If the column is a `DECIMAL` or `NUMERIC`, the precision of the number. If not a number, this key is ignored. Default is `18`.
-* `scale`: int -> If the column is a `DECIMAL` or `NUMERIC`, the scale of the number. If not a number, this key is ignored. Default is `0`.
-* `hash`: bool -> Flag if this should be included in the hash of the row. If `False`, the column will not be included in the hash. If not present, the column will be included in the hash. Default/Ommitted is `True`
-* `identity`: bool -> Flag if this column is an identity column. If `True`, the column will be set to `IDENTITY(1,1)`. If not present, the column will not be an identity column. Default/Ommitted is `False`. When using an identity the column may or may not appear in the data. If it does, it will be ignored. Should be an integer based type.
-* `datetime_format`: str -> specifier for string datetime formats. Newer polars version throws an error when timezones are not specified or formatted. This allows for declaring the format of a string datetime column when processing.
+| Key | Type | Required | Default | Notes |
+| --- | --- | --- | --- | --- |
+| `name` | `str` | yes | | Name of the column in the data. |
+| `alias` | `str` | no | `name` | Renames the column in SQL. |
+| `type` | `str` | yes | | SQL type, case-insensitive. One of `VARCHAR`, `NVARCHAR`, `DATETIME2`, `DATETIME`, `DATETIMEOFFSET`, `DATE`, `TIME`, `BIT`, `BIGINT`, `INT`, `SMALLINT`, `FLOAT`, `NUMERIC`, `DECIMAL`, `MONEY`, `XML`, `BINARY`, `VARBINARY`, `GEOGRAPHY`, `GEOMETRY`. |
+| `length` | `int` > 0, or `"MAX"` | no | `"MAX"` | Used by string and binary types, ignored otherwise. |
+| `precision` | `int`, 1 to 38 | no | `18` | Used by `DECIMAL` and `NUMERIC`, ignored otherwise. |
+| `scale` | `int`, 0 to `precision` | no | `0` | Used by `DECIMAL` and `NUMERIC`, ignored otherwise. |
+| `srid` | `int` | no | `4326` | Spatial reference id for `GEOGRAPHY` and `GEOMETRY`. See [xml_and_geo.md](xml_and_geo.md). |
+| `hash` | `bool` | no | `True` | If `False`, the column is left out of the row hash. |
+| `identity` | `bool` | no | `False` | If `True`, the column is `IDENTITY(1,1)`. It may or may not appear in the data; if it does, it is ignored. Should be an integer type. |
+| `pk` | `bool` | no | `False` | Accepted for compatibility; not used by the loader yet. |
+| `datetime_format` | `str` | no | | Format of a string datetime column, used when processing. Newer polars versions raise an error when timezones are not specified or formatted. |
+
+Values must have exactly these types: `"18"` is not a valid `precision`, and `1` is not a valid `hash`.
+
+### Column names
+
+`name` and `alias` may be any SQL Server name: spaces, dashes, quotes and non-ASCII characters are allowed. A name is rejected with a `ValueError` if it is empty, longer than 128 characters, or contains a control character (tab and newline included) or NUL. The same rule applies to the `database`, `staging_database` and `*_column_name` resource settings, which are checked when the resource is built.
 
 ```python
 # example
 
 asset_schema = [
-    {'name': 'column_a', 'type': 'INT'}
-    {'name': 'column_b', 'type': 'NVARCHAR', length: 20}
-    {'name': 'column_c', 'type': 'DECIMAL', precision: 18, scale: 3}
-    {'name': 'MyColumn', 'alias': 'column_d' 'type': 'DATETIME2'}
-    {'name': 'ident_col', 'alias': 'identity_column' 'type': 'INT', 'identity': True}
+    {'name': 'column_a', 'type': 'INT'},
+    {'name': 'column_b', 'type': 'NVARCHAR', 'length': 20},
+    {'name': 'column_c', 'type': 'DECIMAL', 'precision': 18, 'scale': 3},
+    {'name': 'MyColumn', 'alias': 'column_d', 'type': 'DATETIME2'},
+    {'name': 'ident_col', 'alias': 'identity_column', 'type': 'INT', 'identity': True},
 ]
 
 ```

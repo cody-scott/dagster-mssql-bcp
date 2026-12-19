@@ -18,6 +18,7 @@ from .asset_schema import AssetSchema
 from .bcp_logger import BCPLogger
 from .mssql_connection import connect_mssql
 from .shell import execute as execute_shell_command
+from .sql_safety import validate_identifier
 
 
 def _convert_query_props_to_string(query_props):
@@ -93,6 +94,19 @@ class BCPConnectionConfig(pydantic.BaseModel):
             
         data['bcp_arguments'] = new_bcp
         return data
+
+    @model_validator(mode="after")
+    def validate_identifiers(self):
+        """Reject database and column names that cannot be used safely in SQL."""
+        validate_identifier(self.database, "database")
+        validate_identifier(self.staging_database, "staging_database")
+        validate_identifier(self.row_hash_column_name, "row_hash_column_name")
+        validate_identifier(self.load_uuid_column_name, "load_uuid_column_name")
+        validate_identifier(
+            self.load_datetime_column_name, "load_datetime_column_name"
+        )
+        validate_identifier(self.identity_column_name, "identity_column_name")
+        return self
 
     @property
     def config(self):
