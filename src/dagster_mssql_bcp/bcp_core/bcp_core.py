@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 import re
+import shlex
+import subprocess
+import sys
 from abc import abstractmethod
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -12,13 +15,34 @@ from dagster import (
     get_dagster_logger,
 )
 from pydantic import BeforeValidator, model_validator
-from sqlalchemy import Connection, text
+from sqlalchemy import Connection
 
 from .asset_schema import AssetSchema
 from .bcp_logger import BCPLogger
-from .mssql_connection import connect_mssql
+from .mssql_connection import connect_mssql, execute_sql
 from .shell import execute as execute_shell_command
-from .sql_safety import validate_identifier
+from .sql_safety import (
+    quote_identifier,
+    quote_qualified,
+    quote_string_literal,
+    validate_identifier,
+    validate_uuid,
+)
+
+# column added to the staging table to flag rows that need the tab and
+# newline replacements reversed
+_REPLACEMENTS_FLAG_COLUMN = "should_process_replacements"
+
+
+def _shell_argument(value: str) -> str:
+    """Quote one argument for the shell command ``shell.execute`` runs.
+
+    Stopgap until bcp is run from an argv list without a shell (step 4 of
+    #72): bash on POSIX, the Windows command-line rules on Windows.
+    """
+    if sys.platform == "win32":
+        return subprocess.list2cmdline([value])
+    return shlex.quote(value)
 
 
 def _convert_query_props_to_string(query_props):
@@ -214,6 +238,17 @@ class BCPCore:
         if add_identity_column is None:
             add_identity_column = self.config.add_identity_column
 
+        # validate every name before anything touches the database
+        validate_identifier(schema, "schema")
+        validate_identifier(table, "table")
+        if uuid is None:
+            uuid = str(uuid4())
+        uuid = validate_uuid(uuid)
+        uuid_table = uuid.replace("-", "_")
+        staging_table = validate_identifier(
+            f"{table}_staging_{uuid_table}", "staging table"
+        )
+
         asset_schema = self._parse_asset_schema(schema, table, asset_schema)
 
         if add_identity_column:
@@ -224,11 +259,6 @@ class BCPCore:
                     "identity": True,
                 }
             )
-
-        if uuid is None:
-            uuid = str(uuid4())
-        uuid_table = uuid.replace("-", "_")
-        staging_table = f"{table}_staging_{uuid_table}"
 
         get_dagster_logger().debug("renaming columns")
         data = self._rename_columns(data, asset_schema.get_rename_dict())
@@ -379,10 +409,12 @@ class BCPCore:
         get_dagster_logger().debug("bcp stage")
         with TemporaryDirectory() as temp_dir:
             temp_dir = Path(temp_dir)
-            format_file = temp_dir / f"{staging_table}_format_file.fmt"
-            error_file = temp_dir / f"{staging_table}_error_file.err"
+            # fixed file names: the temporary directory is already unique, and
+            # table names may hold characters that are not valid in paths
+            format_file = temp_dir / "format_file.fmt"
+            error_file = temp_dir / "error_file.err"
             get_dagster_logger().info("saving data to csv")
-            csv_file = self._save_csv(data, temp_dir, f"{staging_table}.csv")
+            csv_file = self._save_csv(data, temp_dir, "data.csv")
 
             self._generate_format_file(schema, staging_table, format_file)
             self._insert_with_bcp(
@@ -497,8 +529,14 @@ class BCPCore:
         """
         get_dagster_logger().debug("adding meta to asset schema")
 
-        schema_columns = asset_schema.get_columns()
-        if add_row_hash and self.config.row_hash_column_name not in schema_columns:
+        # compared ignoring case, as SQL Server's default collation does: an
+        # asset schema column ROW_HASH is the row hash column
+        schema_columns = {_.casefold() for _ in asset_schema.get_columns()}
+
+        def missing(name: str) -> bool:
+            return name.casefold() not in schema_columns
+
+        if add_row_hash and missing(self.config.row_hash_column_name):
             asset_schema.add_column(
                 {
                     "name": self.config.row_hash_column_name,
@@ -508,7 +546,7 @@ class BCPCore:
                 }
             )
 
-        if add_load_uuid and self.config.load_uuid_column_name not in schema_columns:
+        if add_load_uuid and missing(self.config.load_uuid_column_name):
             asset_schema.add_column(
                 {
                     "name": self.config.load_uuid_column_name,
@@ -518,7 +556,7 @@ class BCPCore:
                 }
             )
 
-        if add_load_datetime and self.config.load_uuid_column_name not in schema_columns:
+        if add_load_datetime and missing(self.config.load_datetime_column_name):
             asset_schema.add_column(
                 {
                     "name": self.config.load_datetime_column_name,
@@ -538,11 +576,12 @@ class BCPCore:
         get_dagster_logger().debug(
             f"Dropping existing staging table {schema}.{staging_table}"
         )
-        connection.execute(
-            text(
-                f'DROP TABLE IF EXISTS "{self.config.staging_database}"."{schema}"."{staging_table}"'
-            )
+        staging_name = quote_qualified(
+            (self.config.staging_database, "staging_database"),
+            (schema, "schema"),
+            (staging_table, "staging table"),
         )
+        execute_sql(connection, f"DROP TABLE IF EXISTS {staging_name}")
 
         # problem is this is creating a table with identity but we have filtered out the identity column
         self._create_table(
@@ -550,7 +589,8 @@ class BCPCore:
             self.config.staging_database,
             schema,
             staging_table,
-            asset_schema.get_sql_columns(True) + ["should_process_replacements BIT"],
+            asset_schema.get_sql_columns(True)
+            + [f"{quote_identifier(_REPLACEMENTS_FLAG_COLUMN)} BIT"],
         )
         # target db
         self._create_table(
@@ -738,13 +778,16 @@ class BCPCore:
         self._set_database(connection, database)
 
         get_dagster_logger().debug("Create schema if not existing")
+        # CREATE SCHEMA must be alone in its batch, hence EXEC; the statement
+        # is passed to EXEC as a string literal with ' doubled
+        create_sql = f"CREATE SCHEMA {quote_identifier(schema, 'schema')}"
         sql = f"""
-        IF NOT EXISTS (SELECT * FROM sys.schemas WHERE name = '{schema}')
+        IF NOT EXISTS (SELECT * FROM sys.schemas WHERE name = ?)
         BEGIN
-            EXEC('CREATE SCHEMA {schema}')
+            EXEC({quote_string_literal(create_sql)})
         END
         """
-        connection.execute(text(sql))
+        execute_sql(connection, sql, (schema,))
 
     def _create_table(
         self,
@@ -768,15 +811,19 @@ class BCPCore:
         column_list = columns
 
         column_list_str = ",\n".join(column_list)
+        database_name = quote_identifier(database, "database")
+        table_name = quote_qualified(
+            (database, "database"), (schema, "schema"), (table, "table")
+        )
         sql = f"""
-        IF NOT EXISTS (SELECT * FROM {database}.INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = '{schema}' AND TABLE_NAME = '{table}')
+        IF NOT EXISTS (SELECT * FROM {database_name}.INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?)
         BEGIN
-        CREATE TABLE {database}.{schema}.{table} (
+        CREATE TABLE {table_name} (
             {column_list_str}
         )
         END
         """
-        connection.execute(text(sql))
+        execute_sql(connection, sql, (schema, table))
 
     def _get_sql_columns(
         self, connection: Connection, database: str, schema: str, table: str
@@ -793,10 +840,12 @@ class BCPCore:
             list[str] | None: A list of column names if the table exists and has columns,
                               otherwise None if the table has no columns.
         """
+        database_name = quote_identifier(database, "database")
         sql = f"""
-        SELECT COLUMN_NAME FROM {database}.INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = '{schema}' AND TABLE_NAME = '{table}'
+        SELECT COLUMN_NAME FROM {database_name}.INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?
+        ORDER BY ORDINAL_POSITION
         """
-        result = [row[0] for row in connection.execute(text(sql))]
+        result = [row[0] for row in execute_sql(connection, sql, (schema, table))]
         result = None if len(result) == 0 else result
         return result
 
@@ -890,11 +939,44 @@ class BCPCore:
         args_str = self._parse_bcp_args(bcp_args)
 
         # This generates a format file for the bcp command
-        format_cmd = f"""{self.config.bcp_path} [{schema}].[{table}] format nul {args_str}"""
+        table_arg = _shell_argument(quote_qualified((schema, "schema"), (table, "table")))
+        format_cmd = f"""{self.config.bcp_path} {table_arg} format nul {args_str}"""
         result = execute_shell_command(format_cmd, "STREAM", BCPLogger("BCP"))
         if result[1] != 0:
             get_dagster_logger().error(result[0])
             raise RuntimeError("Non-zero exit code for bcp format file generation")
+
+        self._replace_format_file_column_names(format_file_path)
+
+    # one column line of a non-XML format file: host field order, data type,
+    # prefix length, data length, "terminator", server column order, server
+    # column name, collation. The name is written unquoted, so it may hold
+    # spaces; the collation never does.
+    _FORMAT_FILE_COLUMN = re.compile(
+        r'^(?P<head>\s*\d+\s+\S+\s+\d+\s+\d+\s+"(?:[^"\\]|\\.)*"\s+(?P<order>\d+)\s+)'
+        r"(?P<name>.+?)"
+        r"(?P<collation>\s+\S+\s*)$"
+    )
+
+    @classmethod
+    def _replace_format_file_column_names(cls, format_file: Path):
+        """Replace each server column name in the format file with ``c<n>``.
+
+        bcp splits format file lines on whitespace, so a column named
+        ``my col`` makes it read the wrong number of fields. It matches
+        columns by server column order, so the names are only informational.
+        """
+        lines = format_file.read_text(encoding="utf-8").splitlines(keepends=True)
+        out = []
+        for line in lines:
+            match = cls._FORMAT_FILE_COLUMN.match(line.rstrip("\r\n"))
+            if match is not None:
+                ending = line[len(line.rstrip("\r\n")) :]
+                line = (
+                    f"{match['head']}c{match['order']}{match['collation']}{ending}"
+                )
+            out.append(line)
+        format_file.write_text("".join(out), encoding="utf-8")
 
     def _insert_with_bcp(
         self,
@@ -930,7 +1012,10 @@ class BCPCore:
             }
             args_str = self._parse_bcp_args(bcp_args)
 
-            insert_cmd = f"""{self.config.bcp_path} {schema}.{bcp_table} in "{csv_file_path}" {args_str}"""
+            table_arg = _shell_argument(
+                quote_qualified((schema, "schema"), (bcp_table, "table"))
+            )
+            insert_cmd = f"""{self.config.bcp_path} {table_arg} in "{csv_file_path}" {args_str}"""
 
             results = execute_shell_command(insert_cmd, "STREAM", BCPLogger("BCP"))
             if "Error" in results[0]:
@@ -981,12 +1066,12 @@ class BCPCore:
             ValueError: If the validation fails or no result is returned from the query.
         """
         get_dagster_logger().debug("Validating BCP load")
-        validate_load_sql = (
-            f"SELECT COUNT(*) FROM {self.config.staging_database}.{schema}.{bcp_table}"
+        table_name = quote_qualified(
+            (self.config.staging_database, "staging_database"),
+            (schema, "schema"),
+            (bcp_table, "staging table"),
         )
-        cursor = connection.execute(
-            text(validate_load_sql.format(schema=schema, table=bcp_table))
-        )
+        cursor = execute_sql(connection, f"SELECT COUNT(*) FROM {table_name}")
         result = cursor.fetchone()
         if result is None:
             raise ValueError("No result from validation")
@@ -1012,31 +1097,32 @@ class BCPCore:
             None
         """
         get_dagster_logger().debug("Replacing temporary tab and newline characters")
-        new_line = self.config._new_line_character  # type: ignore
-        tab = self.config._tab_character  # type: ignore
-        update_sets = [
-            f"""{column} = REPLACE(REPLACE({column}, '{new_line}', CHAR(10)), '{tab}', CHAR(9))"""
-            for column in asset_schema.get_text_columns()
-        ]
+        new_line = quote_string_literal(self.config._new_line_character)  # type: ignore
+        tab = quote_string_literal(self.config._tab_character)  # type: ignore
+        update_sets = []
+        for column in asset_schema.get_text_columns():
+            column_name = quote_identifier(column, "column")
+            update_sets.append(
+                f"{column_name} = REPLACE(REPLACE({column_name}, {new_line}, CHAR(10)), {tab}, CHAR(9))"
+            )
 
         if len(update_sets) == 0:
             return
 
-        update_sql = """
-        UPDATE {db}.{schema}.{table}
+        table_name = quote_qualified(
+            (self.config.staging_database, "staging_database"),
+            (schema, "schema"),
+            (table, "staging table"),
+        )
+        set_columns = ",\n".join(update_sets)
+        update_sql = f"""
+        UPDATE {table_name}
         SET
         {set_columns}
         WHERE
-        COALESCE(should_process_replacements, 1) = 1
+        COALESCE({quote_identifier(_REPLACEMENTS_FLAG_COLUMN)}, 1) = 1
         """
-
-        update_sql_str = update_sql.format(
-            db=self.config.staging_database,
-            schema=schema,
-            table=table,
-            set_columns=",\n".join(update_sets),
-        )
-        connection.execute(text(update_sql_str))
+        execute_sql(connection, update_sql)
 
     def _insert_and_drop_bcp_table(
         self,
@@ -1060,31 +1146,30 @@ class BCPCore:
             SQLAlchemyError: If there is an error executing the SQL statements.
         """
 
-        schema_columns = asset_schema.get_columns()
-        schema_columns_str = ", ".join(schema_columns)
+        schema_columns_str = ", ".join(
+            quote_identifier(_, "column") for _ in asset_schema.get_columns()
+        )
 
         schema_with_cast = asset_schema.get_sql_columns_with_cast()
         schema_with_cast_str = ", ".join(schema_with_cast)
 
+        target_name = quote_qualified(
+            (self.config.database, "database"), (schema, "schema"), (table, "table")
+        )
+        staging_name = quote_qualified(
+            (self.config.staging_database, "staging_database"),
+            (schema, "schema"),
+            (bcp_table, "staging table"),
+        )
+
         get_dagster_logger().debug("Inserting data")
         insert_sql = f"""
-        INSERT INTO {self.config.database}.{schema}.{table} ({schema_columns_str})
-        SELECT {schema_with_cast_str} FROM {self.config.staging_database}.{schema}.{bcp_table}
+        INSERT INTO {target_name} ({schema_columns_str})
+        SELECT {schema_with_cast_str} FROM {staging_name}
         """
-        connection.execute(
-            text(
-                insert_sql.format(
-                    schema=schema,
-                    table=table,
-                    bcp_schema=schema,
-                    bcp_table=bcp_table,
-                )
-            )
-        )
+        execute_sql(connection, insert_sql)
         get_dagster_logger().debug("dropping BCP table")
-        connection.execute(
-            text(f"DROP TABLE {self.config.staging_database}.{schema}.{bcp_table}")
-        )
+        execute_sql(connection, f"DROP TABLE {staging_name}")
 
     def _calculate_row_hash(
         self, connection: Connection, schema: str, table: str, columns: list[str]
@@ -1103,18 +1188,27 @@ class BCPCore:
         """
         get_dagster_logger().info("Calculating row hash")
         col_sql = [
-            f"COALESCE(CAST({column} AS NVARCHAR(MAX)), '')" for column in columns
+            f"COALESCE(CAST({quote_identifier(column, 'column')} AS NVARCHAR(MAX)), '')"
+            for column in columns
         ]
         col_sql_str = " + ".join(col_sql)
 
         hash_sql = f"""CONVERT(NVARCHAR(32), HASHBYTES('MD5', {col_sql_str}), 2)"""
 
+        table_name = quote_qualified(
+            (self.config.staging_database, "staging_database"),
+            (schema, "schema"),
+            (table, "staging table"),
+        )
+        row_hash_column = quote_identifier(
+            self.config.row_hash_column_name, "row_hash_column_name"
+        )
         update_sql = f"""
-        UPDATE {self.config.staging_database}.{schema}.{table}
-        SET {self.config.row_hash_column_name} = {hash_sql}
+        UPDATE {table_name}
+        SET {row_hash_column} = {hash_sql}
         """
 
-        connection.execute(text(update_sql))
+        execute_sql(connection, update_sql)
 
     # endregion
 
@@ -1154,5 +1248,5 @@ class BCPCore:
     @staticmethod
     def _set_database(connection: Connection, database: str):
         get_dagster_logger().debug(f"Setting database to {database}")
-        use_db_sql = f"USE {database}"
-        connection.execute(text(use_db_sql))
+        use_db_sql = f"USE {quote_identifier(database, 'database')}"
+        execute_sql(connection, use_db_sql)

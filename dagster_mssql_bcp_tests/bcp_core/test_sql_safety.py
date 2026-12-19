@@ -1,10 +1,14 @@
 import uuid
+from datetime import date, datetime, timedelta, timezone
 
 import pytest
 
 from dagster_mssql_bcp.bcp_core.sql_safety import (
+    naive_datetime,
     quote_identifier,
     quote_qualified,
+    quote_string_literal,
+    render_literal,
     validate_identifier,
     validate_uuid,
 )
@@ -110,3 +114,49 @@ def test_validate_uuid_accepts():
 def test_validate_uuid_rejects(value):
     with pytest.raises(ValueError, match="Invalid uuid"):
         validate_uuid(value)  # type: ignore[arg-type]
+
+
+def test_quote_string_literal():
+    assert quote_string_literal("abc") == "N'abc'"
+    assert quote_string_literal("o'neil") == "N'o''neil'"
+    assert quote_string_literal("x'; DROP TABLE dbo.canary; --") == (
+        "N'x''; DROP TABLE dbo.canary; --'"
+    )
+    assert quote_string_literal("") == "N''"
+    assert quote_string_literal("ünï") == "N'ünï'"
+
+
+def test_quote_string_literal_rejects_nul_and_non_strings():
+    with pytest.raises(ValueError, match="NUL"):
+        quote_string_literal("a\x00b")
+    with pytest.raises(TypeError):
+        quote_string_literal(1)  # type: ignore
+
+
+def test_render_literal_datetime():
+    assert render_literal(datetime(2020, 1, 2, 3, 4, 5)) == "'2020-01-02T03:04:05'"
+    assert render_literal(datetime(2020, 1, 2, 3, 4, 5, 6)) == (
+        "'2020-01-02T03:04:05.000006'"
+    )
+
+
+def test_render_literal_datetime_drops_time_zone():
+    value = datetime(2020, 1, 2, 3, 4, 5, tzinfo=timezone(timedelta(hours=-5)))
+    assert render_literal(value) == "'2020-01-02T03:04:05'"
+
+
+def test_render_literal_string():
+    assert render_literal("a_b") == "N'a_b'"
+    assert render_literal("it's") == "N'it''s'"
+
+
+@pytest.mark.parametrize("value", [1, 1.5, None, b"x", date(2020, 1, 1)])
+def test_render_literal_rejects_other_types(value):
+    with pytest.raises(TypeError):
+        render_literal(value)  # type: ignore
+
+
+def test_naive_datetime():
+    value = datetime(2020, 1, 2, 3, tzinfo=timezone.utc)
+    assert naive_datetime(value) == datetime(2020, 1, 2, 3)
+    assert naive_datetime(value).tzinfo is None

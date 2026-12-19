@@ -1,5 +1,7 @@
-import re
+from __future__ import annotations
+
 from datetime import datetime
+from typing import Any
 
 from dagster import (
     DynamicPartitionsDefinition,
@@ -9,141 +11,163 @@ from dagster import (
     TimeWindowPartitionsDefinition,
 )
 
+from .sql_safety import (
+    naive_datetime,
+    quote_identifier,
+    quote_qualified,
+    render_literal,
+)
 
-def get_select_statement(table: str, schema: str, context, columns: list[str] | None = None) -> str:
-    where_clause = _partition_where_clause(context)
-    if where_clause is None:
-        where_clause = ""
+# One partition condition: (quoted column, operator, value). The value is a
+# str (static and dynamic keys) or a datetime (time window bounds).
+_Condition = tuple[str, str, Any]
+
+
+def get_select_statement(
+    table: str, schema: str, context, columns: list[str] | None = None
+) -> str:
+    """Return the ``SELECT`` used to read an asset back.
+
+    This statement goes to connectorx, which takes no bound parameters, so
+    partition values are written as escaped literals by ``render_literal``.
+    """
+    table_name = quote_qualified((schema, "schema"), (table, "table"))
 
     if columns is not None:
-        columns_str = ", ".join(columns)
+        if isinstance(columns, str) or not columns:
+            raise ValueError(
+                f"Invalid columns {columns!r}: must be a non-empty list of column names"
+            )
+        columns_str = ", ".join(quote_identifier(_, "column") for _ in columns)
     else:
         columns_str = "*"
 
-    sql = f"SELECT {columns_str} FROM {schema}.{table} {where_clause}"
+    conditions = _partition_conditions(context)
+    where_clause = ""
+    if conditions:
+        where_clause = "WHERE " + " AND ".join(
+            f"{column} {operator} {render_literal(value)}"
+            for column, operator, value in conditions
+        )
+
+    sql = f"SELECT {columns_str} FROM {table_name} {where_clause}"
     return sql.strip()
 
 
-def get_cleanup_statement(table: str, schema: str, context: OutputContext) -> str:
-    """Returns a SQL statement that deletes data in the given table to make way for the output data
-    being written.
+def get_cleanup_statement(
+    table: str, schema: str, context: OutputContext
+) -> tuple[str, list[Any]]:
+    """Return the statement, with its ``?`` parameters, that deletes the rows
+    the output being written replaces: the partition's rows, or every row.
     """
-    exist_block = f"SELECT * FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = '{schema}' AND TABLE_NAME = '{table}'"
+    table_name = quote_qualified((schema, "schema"), (table, "table"))
+    exist_block = (
+        "SELECT * FROM INFORMATION_SCHEMA.TABLES "
+        "WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?"
+    )
+    params: list[Any] = [schema, table]
+
+    delete_block = f"DELETE FROM {table_name}"
     if context.has_partition_key or context.has_asset_partitions:
-        part_txt = _partition_where_clause(context)
-        delete_block = f"DELETE FROM {schema}.{table} {part_txt}".strip()
-    else:
-        delete_block = f"DELETE FROM {schema}.{table}".strip()
+        where_clause, where_params = _partition_where_clause(context)
+        if where_clause:
+            delete_block = f"{delete_block} {where_clause}"
+            params += where_params
 
-    return f"IF EXISTS ({exist_block}) {delete_block}"
+    return f"IF EXISTS ({exist_block}) {delete_block}", params
 
 
-def _partition_where_clause(context: OutputContext):
+def _partition_where_clause(context: OutputContext) -> tuple[str, list[Any]]:
+    """Return the partition's ``WHERE`` clause with ``?`` placeholders, and
+    the values to bind to them, or ``("", [])`` when there is no partition.
+    """
+    conditions = _partition_conditions(context)
+    if not conditions:
+        return "", []
+
+    where = " AND ".join(
+        f"{column} {operator} ?" for column, operator, _ in conditions
+    )
+    params = [value for _, _, value in conditions]
+    return f"WHERE {where}", params
+
+
+def _partition_conditions(context) -> list[_Condition]:
+    """The conditions that select the rows of the context's partition."""
     if not context.has_asset_partitions:
-        return ""
+        return []
 
     if context.definition_metadata is None:
-        return ""
+        return []
 
-    assert context.definition_metadata.get("partition_expr") is not None
+    partition_expr = context.definition_metadata.get("partition_expr")
+    if partition_expr is None:
+        raise ValueError("Partitioned assets need partition_expr in their metadata")
 
-    results = []
+    results: list[_Condition] = []
     if isinstance(context.asset_partitions_def, MultiPartitionsDefinition):
-        # this stores the column names
-        partition_expr = context.definition_metadata.get("partition_expr", {})
+        if not isinstance(partition_expr, dict):
+            raise ValueError(  # noqa: TRY004
+                "partition_expr for a multi-partitioned asset must be a dict "
+                f"of dimension name to column name, got {partition_expr!r}"
+            )
 
         # this stores the reference to the actual partition. Useful for static
         keys = context.asset_partition_key.keys_by_dimension  # type: ignore
         for _ in context.asset_partitions_def.partitions_defs:
             field_name = partition_expr.get(_.name)
-
-            assert field_name is not None
+            if field_name is None:
+                raise ValueError(f"partition_expr has no column for dimension {_.name!r}")
 
             if isinstance(_.partitions_def, TimeWindowPartitionsDefinition):
-                results.append(
-                    _time_window_where_clause(
-                        context.asset_partitions_time_window, field_name
-                    )
+                results += _time_window_conditions(
+                    context.asset_partitions_time_window, field_name
                 )
             else:
-                static_partition_value = keys.get(_.name)
-                results.append(_static_where_clause(static_partition_value, field_name))
+                results.append(_static_condition(keys.get(_.name), field_name))
 
     elif isinstance(context.asset_partitions_def, TimeWindowPartitionsDefinition):
-        field_name = context.definition_metadata.get("partition_expr")
-        assert isinstance(field_name, str)
-        results.append(
-            _time_window_where_clause(
-                context.asset_partitions_time_window, str(field_name)
-            )
+        results += _time_window_conditions(
+            context.asset_partitions_time_window, partition_expr
         )
 
     elif isinstance(
         context.asset_partitions_def,
         (StaticPartitionsDefinition, DynamicPartitionsDefinition),
     ):
-        field_name = context.definition_metadata.get("partition_expr")
-        results.append(_static_where_clause(context.partition_key, field_name))
+        results.append(_static_condition(context.partition_key, partition_expr))
 
     else:
         raise NotImplementedError("Partition definition type not defined")
 
-    results_str = " AND ".join(results)
-    final_where = f"WHERE {results_str}"
-    return final_where
+    return results
 
 
-def _time_window_where_clause(
+def _time_window_conditions(
     time_window: tuple[datetime, datetime], time_column: str
-) -> str:
-    """
-    Generate the WHERE clause for a time window query.
-
-    Args:
-        time_window (Tuple[datetime, datetime]): The time window to filter on.
-        time_column (str): The name of the time column in the database.
-
-    Returns:
-        str: The WHERE clause string.
-
+) -> list[_Condition]:
+    """``time_column >= start AND time_column < end``, with the bounds kept
+    as ``datetime`` objects so they are never parsed from strings.
     """
     start_dt, end_dt = time_window
-    datetime_format = "%Y-%m-%d %H:%M:%S"
-    return f"""{time_column} >= '{start_dt.strftime(datetime_format)}' AND {time_column} < '{end_dt.strftime(datetime_format)}'"""
+    for bound in (start_dt, end_dt):
+        if not isinstance(bound, datetime):
+            raise TypeError(
+                f"Time window bounds must be datetimes, got {type(bound).__name__}"
+            )
+    column = quote_identifier(time_column, "partition_expr")
+    return [
+        (column, ">=", naive_datetime(start_dt)),
+        (column, "<", naive_datetime(end_dt)),
+    ]
 
 
-def _static_where_clause(value, column):
+def _static_condition(value, column: str) -> _Condition:
+    """``column = value`` for a static or dynamic partition key.
+
+    ``=`` rather than ``LIKE``: ``_`` and ``%`` are ``LIKE`` wildcards, so
+    a key ``a_b`` would also match ``a-b``.
     """
-    Generate a static WHERE clause for SQL queries based on the given value and column.
-
-    Args:
-        value (str): The value to search for.
-        column (str): The column to search in.
-
-    Returns:
-        str: The generated WHERE clause.
-
-    """
-    value = value.replace("'", "''")
-
-    _special_character_search(value)
-
-    return f"""{column} LIKE '{value}'"""
-
-
-def _special_character_search(value):
-    """
-    Check if the given value contains any special characters.
-    This is primarily to check for an instance of SQL injection.
-    Args:
-        value (str): The value to be checked.
-
-    Raises:
-        AssertionError: If the value contains special characters like ; or ().
-
-    Returns:
-        None
-    """
-    assert (
-        re.search(r"""([^a-zA-z\/\.\_\d\s\-'"])""", value) is None
-    ), f"Value {value} contains special characters like ; or (). Cannot process..."
+    if not isinstance(value, str):
+        raise ValueError(f"Invalid partition key {value!r}: must be a string")  # noqa: TRY004
+    return (quote_identifier(column, "partition_expr"), "=", value)

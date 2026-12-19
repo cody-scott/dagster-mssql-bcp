@@ -62,7 +62,9 @@ Values must have exactly these types: `"18"` is not a valid `precision`, and `1`
 
 A name is rejected with a `ValueError` if it is empty, longer than 128 characters, or contains a control character (tab and newline included), NUL, a line or paragraph separator (U+2028, U+2029), or an invisible formatting character such as a bidi override (U+202E), zero-width space (U+200B) or byte order mark (U+FEFF). Zero-width joiner and non-joiner (U+200D, U+200C) are allowed, because emoji and some scripts need them. The same rule applies to the `database`, `staging_database` and `*_column_name` resource settings, which are checked when the resource is built.
 
-Names are not yet quoted in the generated SQL, so for now keep to names made of letters, digits and underscores. Names with spaces, brackets or quotes pass validation but are not supported until quoting is added.
+Any other character is allowed: spaces, brackets, quotes, semicolons and non-ASCII letters all work, as in `my col`, `a]b`, `o'neil` or `ünï`. Every schema, table and column name is bracket-quoted in the generated SQL (`[a]]b]`, the way T-SQL `QUOTENAME` does it), so a name is only ever used as a name.
+
+Column names must be unique ignoring case, after aliasing: `A` and `a` raise a `ValueError` before anything is created, because SQL Server's default collation treats them as the same column. This applies whatever the database's collation is. The meta columns are compared the same way, so an asset schema column `ROW_HASH` is used as the row hash column (with the default `row_hash_column_name`) and no second one is added.
 
 ```python
 # example

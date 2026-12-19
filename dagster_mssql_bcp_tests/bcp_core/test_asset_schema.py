@@ -71,20 +71,20 @@ class TestAssetSchema:
         schema = asset_schema.AssetSchema(asset_schema_fixture)
 
         result = [
-            '"a" BIGINT',
-            '"b" BIGINT',
-            '"c" NVARCHAR(MAX)',
-            '"d" DECIMAL(18, 0)',
-            '"e" DATETIME',
-            '"f" DATETIME2',
-            '"g" NVARCHAR(10)',
-            '"h" NVARCHAR(10)',
+            '[a] BIGINT',
+            '[b] BIGINT',
+            '[c] NVARCHAR(MAX)',
+            '[d] DECIMAL(18, 0)',
+            '[e] DATETIME',
+            '[f] DATETIME2',
+            '[g] NVARCHAR(10)',
+            '[h] NVARCHAR(10)',
         ]
 
         assert schema.get_sql_columns() == result
 
         schema.add_column({"name": "i", "type": "INT", "identity": True})
-        assert schema.get_sql_columns() == result + ['"i" INT IDENTITY(1,1)']
+        assert schema.get_sql_columns() == result + ['[i] INT IDENTITY(1,1)']
 
     def test_get_columns(self, asset_schema_fixture):
         schema = asset_schema.AssetSchema(asset_schema_fixture)
@@ -299,15 +299,15 @@ class TestAssetSchema:
         schema.add_column({"name": "i", "type": "BIGINT"})
 
         result = [
-            '"a" BIGINT',
-            '"b" BIGINT',
-            '"c" NVARCHAR(MAX)',
-            '"d" DECIMAL(18, 0)',
-            '"e" DATETIME',
-            '"f" DATETIME2',
-            '"g" NVARCHAR(10)',
-            '"h" NVARCHAR(10)',
-            '"i" BIGINT',
+            '[a] BIGINT',
+            '[b] BIGINT',
+            '[c] NVARCHAR(MAX)',
+            '[d] DECIMAL(18, 0)',
+            '[e] DATETIME',
+            '[f] DATETIME2',
+            '[g] NVARCHAR(10)',
+            '[h] NVARCHAR(10)',
+            '[i] BIGINT',
         ]
 
         assert schema.get_sql_columns() == result
@@ -377,12 +377,12 @@ class TestAssetSchema:
         asset_schema_obj = asset_schema.AssetSchema(schema)
 
         assert asset_schema_obj.get_sql_columns() == [
-            '"a" NVARCHAR(100)',
-            '"b" XML',
+            '[a] NVARCHAR(100)',
+            '[b] XML',
         ]
         assert asset_schema_obj.get_sql_columns(True) == [
-            '"a" NVARCHAR(100)',
-            '"b" VARBINARY(MAX)',
+            '[a] NVARCHAR(100)',
+            '[b] VARBINARY(MAX)',
         ]
 
 class TestAssetSchemaValidation:
@@ -521,13 +521,13 @@ class TestAssetSchemaValidation:
         schema = asset_schema.AssetSchema([{"name": "a", "type": "DECIMAL", key: None}])
         assert schema.schema == [{"name": "a", "type": "DECIMAL"}]
         assert schema.get_columns() == ["a"]
-        assert schema.get_sql_columns() == ['"a" DECIMAL(18, 0)']
+        assert schema.get_sql_columns() == ['[a] DECIMAL(18, 0)']
 
     def test_add_column_drops_unset_keys(self):
         schema = asset_schema.AssetSchema([{"name": "a", "type": "INT"}])
         schema.add_column({"name": "b", "alias": None, "type": "NVARCHAR", "length": None})
         assert schema.get_columns() == ["a", "b"]
-        assert schema.get_sql_columns() == ['"a" INT', '"b" NVARCHAR(MAX)']
+        assert schema.get_sql_columns() == ['[a] INT', '[b] NVARCHAR(MAX)']
 
     @pytest.mark.parametrize(
         "column",
@@ -540,7 +540,7 @@ class TestAssetSchemaValidation:
     )
     def test_attributes_ignored_for_types_that_do_not_use_them(self, column):
         schema = asset_schema.AssetSchema([column])
-        assert schema.get_sql_columns() == [f'"a" {column["type"]}']
+        assert schema.get_sql_columns() == [f'[a] {column["type"]}']
 
     def test_invalid_length_rejected_for_binary(self):
         with pytest.raises(ValueError, match="Invalid length"):
@@ -555,4 +555,80 @@ class TestAssetSchemaValidation:
         )
         xml_sql, geo_sql = schema.get_sql_columns_with_cast()
         assert "CAST(" in xml_sql and "AS XML" in xml_sql
-        assert geo_sql == "GEOGRAPHY::STGeomFromWKB(g, 4326) AS g"
+        assert geo_sql == "GEOGRAPHY::STGeomFromWKB([g], 4326) AS [g]"
+
+
+class TestCaseInsensitiveNames:
+    def test_names_that_differ_only_in_case_raise(self):
+        with pytest.raises(ValueError) as ae:
+            asset_schema.AssetSchema(
+                [{"name": "A", "type": "INT"}, {"name": "a", "type": "INT"}]
+            )
+        assert "'A' and 'a' differ only in case" in str(ae.value)
+
+    def test_aliases_are_compared_ignoring_case(self):
+        with pytest.raises(ValueError, match="'Col' and 'COL' differ only in case"):
+            asset_schema.AssetSchema(
+                [
+                    {"name": "Col", "type": "INT"},
+                    {"name": "other", "alias": "COL", "type": "INT"},
+                ]
+            )
+
+    def test_casefold_not_just_lower(self):
+        # names are compared with str.casefold(), so "ß" matches "SS"
+        with pytest.raises(ValueError, match="differ only in case"):
+            asset_schema.AssetSchema(
+                [{"name": "straße", "type": "INT"}, {"name": "STRASSE", "type": "INT"}]
+            )
+
+    def test_add_column_rejects_case_duplicate(self):
+        schema = asset_schema.AssetSchema([{"name": "id", "type": "INT"}])
+        with pytest.raises(ValueError, match="differ only in case"):
+            schema.add_column({"name": "ID", "type": "BIGINT", "identity": True})
+        assert schema.get_columns(True) == ["id"]
+
+    def test_distinct_names_still_pass(self):
+        schema = asset_schema.AssetSchema(
+            [{"name": "a", "type": "INT"}, {"name": "ab", "type": "INT"}]
+        )
+        assert schema.get_columns() == ["a", "ab"]
+
+
+class TestQuotedSql:
+    def test_sql_columns_are_quoted(self):
+        schema = asset_schema.AssetSchema(
+            [
+                {"name": "my col", "type": "NVARCHAR", "length": 5},
+                {"name": "a]b", "type": "DECIMAL", "precision": 10, "scale": 2},
+                {"name": "x'; DROP TABLE dbo.canary; --", "type": "VARBINARY"},
+            ]
+        )
+        assert schema.get_sql_columns() == [
+            "[my col] NVARCHAR(5)",
+            "[a]]b] DECIMAL(10, 2)",
+            "[x'; DROP TABLE dbo.canary; --] VARBINARY(MAX)",
+        ]
+        assert schema.get_sql_columns_with_cast() == [
+            "[my col] AS [my col]",
+            "[a]]b] AS [a]]b]",
+            "[x'; DROP TABLE dbo.canary; --] AS [x'; DROP TABLE dbo.canary; --]",
+        ]
+
+    def test_attributes_changed_after_validation_are_rejected(self):
+        # the SQL is built from validated values only, even if the schema
+        # list is changed after it was checked
+        schema = asset_schema.AssetSchema([{"name": "a", "type": "NVARCHAR"}])
+        schema.schema[0]["length"] = "10); DROP TABLE dbo.canary; --"
+        with pytest.raises(ValueError, match="Invalid length"):
+            schema.get_sql_columns()
+
+        schema = asset_schema.AssetSchema([{"name": "a", "type": "INT"}])
+        schema.schema[0]["type"] = "INT; DROP TABLE dbo.canary"
+        with pytest.raises(ValueError, match="Invalid data type"):
+            schema.get_sql_columns()
+
+        schema = asset_schema.AssetSchema([{"name": "g", "type": "GEOGRAPHY"}])
+        schema.schema[0]["srid"] = "4326) --"
+        with pytest.raises(ValueError, match="Invalid srid"):
+            schema.get_sql_columns_with_cast()

@@ -450,7 +450,9 @@ class TestPandasBCP:
             + [f"c_{_}" for _ in range(30, 40)],
         )
 
-        monkeypatch.setattr(bcp_core, "uuid4", lambda: "uuid_table")
+        fixed_uuid = "00000000-0000-4000-8000-000000000001"
+        staging_table = f"test_table_3_too_long2_staging_{fixed_uuid.replace('-', '_')}"
+        monkeypatch.setattr(bcp_core, "uuid4", lambda: fixed_uuid)
 
         schema = "test_schema"
         table = "test_table_3_too_long2"
@@ -458,7 +460,7 @@ class TestPandasBCP:
         with self.connect_mssql() as conn:
             self.cleanup_tables(
                 conn,
-                [(schema, table), (schema, "test_table_3_too_long2_uuid_table")],
+                [(schema, table), (schema, staging_table)],
             )
 
         with pytest.raises(RuntimeError):
@@ -478,8 +480,7 @@ class TestPandasBCP:
                 conn,
                 [
                     (schema, table),
-                    (schema, "test_table_3_too_long2_uuid_table"),
-                    (schema, "test_table_3_too_long2_staging_uuid_table"),
+                    (schema, staging_table),
                 ],
             )
 

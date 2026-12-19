@@ -47,7 +47,18 @@ io_manager = PandasBCPIOManager(
 {'io_manager': io_manager}
 ```
 
-The IO manager supports all partition arguments from dagster. Columns are passed in as `partition_expr` as a string or a dict of strings.
+The IO manager supports all partition arguments from dagster. The partition column is given as `partition_expr`: a column name for a single partitions definition, or a dict of dimension name to column name for a `MultiPartitionsDefinition`.
+
+`partition_expr` and `columns` (the optional list of columns that `load_input` reads) are column names, not SQL. They are quoted automatically, so names with spaces or other characters work as they are. SQL expressions such as `CAST(ts AS DATE)` are not supported: they are treated as a column with that exact name.
+
+```python
+metadata={
+    "partition_expr": "event date",           # or {"date": "event date", "region": "region"}
+    "columns": ["id", "event date"],
+}
+```
+
+Partition keys are matched exactly. Static and dynamic partitions use `[column] = key`, so a key `a_b` only matches `a_b` and not `a-b`. Time windows use `[column] >= start AND [column] < end`, comparing the window's wall-clock times. When writing, the keys are bound parameters. When reading, `load_input` goes through connectorx, which takes no parameters, so the keys are written into the query as escaped literals.
 
 ## BCP Data Requirements
 
