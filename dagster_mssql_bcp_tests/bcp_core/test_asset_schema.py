@@ -1,9 +1,10 @@
-from dagster_mssql_bcp.bcp_core import asset_schema
+import os
+from contextlib import contextmanager
 
 import pytest
-from contextlib import contextmanager
-from sqlalchemy import create_engine, URL, text
-import os
+from sqlalchemy import URL, create_engine, text
+
+from dagster_mssql_bcp.bcp_core import asset_schema
 
 
 class TestAssetSchema:
@@ -28,13 +29,13 @@ class TestAssetSchema:
             yield conn
 
     def get_database_connection(self) -> dict[str, str]:
-        db_config = dict(
-            host=os.getenv("TARGET_DB__HOST", ""),
-            port=os.getenv("TARGET_DB__PORT", "1433"),
-            database=os.getenv("TARGET_DB__DATABASE", ""),
-            username=os.getenv("TARGET_DB__USERNAME", ""),
-            password=os.getenv("TARGET_DB__PASSWORD", ""),
-        )
+        db_config = {
+            "host": os.getenv("TARGET_DB__HOST", ""),
+            "port": os.getenv("TARGET_DB__PORT", "1433"),
+            "database": os.getenv("TARGET_DB__DATABASE", ""),
+            "username": os.getenv("TARGET_DB__USERNAME", ""),
+            "password": os.getenv("TARGET_DB__PASSWORD", ""),
+        }
 
         return db_config
 

@@ -1,26 +1,23 @@
 from __future__ import annotations
 
-from typing import Any, Annotated
-
 import re
 from abc import abstractmethod
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import Annotated, Any
 from uuid import uuid4
 
+import pydantic
 from dagster import (
     get_dagster_logger,
 )
-from .shell import execute as execute_shell_command
+from pydantic import BeforeValidator, model_validator
 from sqlalchemy import Connection, text
 
 from .asset_schema import AssetSchema
 from .bcp_logger import BCPLogger
 from .mssql_connection import connect_mssql
-
-import pydantic
-
-from pydantic import BeforeValidator, model_validator
+from .shell import execute as execute_shell_command
 
 
 def _convert_query_props_to_string(query_props):
@@ -99,25 +96,25 @@ class BCPConnectionConfig(pydantic.BaseModel):
 
     @property
     def config(self):
-        return dict(
-            host=self.host,
-            port=self.port,
-            database=self.database,
-            username=self.username,
-            password=self.password,
-            add_row_hash=self.add_row_hash,
-            add_load_datetime=self.add_load_datetime,
-            add_load_uuid=self.add_load_uuid,
-            driver=self.driver,
-            query_props=self.query_props,
-            bcp_arguments=self.bcp_arguments,
-            bcp_path=self.bcp_path,
-            process_datetime=self.process_datetime,
-            process_replacements=self.process_replacements,
-            row_hash_column_name=self.row_hash_column_name,
-            load_uuid_column_name=self.load_uuid_column_name,
-            load_datetime_column_name=self.load_datetime_column_name,
-        )
+        return {
+            "host": self.host,
+            "port": self.port,
+            "database": self.database,
+            "username": self.username,
+            "password": self.password,
+            "add_row_hash": self.add_row_hash,
+            "add_load_datetime": self.add_load_datetime,
+            "add_load_uuid": self.add_load_uuid,
+            "driver": self.driver,
+            "query_props": self.query_props,
+            "bcp_arguments": self.bcp_arguments,
+            "bcp_path": self.bcp_path,
+            "process_datetime": self.process_datetime,
+            "process_replacements": self.process_replacements,
+            "row_hash_column_name": self.row_hash_column_name,
+            "load_uuid_column_name": self.load_uuid_column_name,
+            "load_datetime_column_name": self.load_datetime_column_name,
+        }
 
     @property
     def connection_config(self):
@@ -134,21 +131,21 @@ class BCPConnectionConfig(pydantic.BaseModel):
                 - query (dict): Additional query parameters, including the driver and any other properties.
         """
 
-        return dict(
-            drivername="mssql+pyodbc",
-            username=self.username,
-            password=self.password,
-            host=self.host,
-            port=self.port,
-            database=self.database,
-            query={
+        return {
+            "drivername": "mssql+pyodbc",
+            "username": self.username,
+            "password": self.password,
+            "host": self.host,
+            "port": self.port,
+            "database": self.database,
+            "query": {
                 "driver": self.driver,
             }
             | self.query_props,
-        )
+        }
 
 
-class BCPCore():
+class BCPCore:
     config: BCPConnectionConfig
 
     def __init__(self, config: BCPConnectionConfig) -> None:
@@ -449,7 +446,7 @@ class BCPCore():
         elif isinstance(asset_schema, list):
             asset_schema = AssetSchema(asset_schema)
         elif isinstance(asset_schema, AssetSchema):
-            asset_schema = asset_schema
+            pass
         else:
             asset_schema = None
 
@@ -690,10 +687,10 @@ class BCPCore():
         # aka reverse evolution where a column is removed.
         if len(results.get("Columns in Schema that are not in DataFrame", [])) != 0:
             error_message = []
-            for _ in results:
-                if len(results[_]) > 0:
-                    error_lines = "\n".join(results[_])
-                    error_message.append(f"{_}:\n{error_lines}")
+            for key, values in results.items():
+                if len(values) > 0:
+                    error_lines = "\n".join(values)
+                    error_message.append(f"{key}:\n{error_lines}")
 
             raise ValueError("\n\n".join(error_message))
 
@@ -869,7 +866,7 @@ class BCPCore():
             "-C": "65001",
             "-t": '"\t"',
             "-r": '"\n"',
-            "-f": f'"{str(format_file_path)}"',
+            "-f": f'"{format_file_path!s}"',
         }
         args_str = self._parse_bcp_args(bcp_args)
 
@@ -906,7 +903,7 @@ class BCPCore():
                 "-C": "65001",
                 "-t": '"\t"',
                 "-r": '"\n"',
-                "-f": f'"{str(format_file_path)}"',
+                "-f": f'"{format_file_path!s}"',
                 "-e": f'"{error_file_path}"',
                 "-m1": "",
                 "-F": 2,
@@ -914,7 +911,7 @@ class BCPCore():
             }
             args_str = self._parse_bcp_args(bcp_args)
 
-            insert_cmd = f"""{self.config.bcp_path} {schema}.{bcp_table} in "{csv_file_path}" {args_str}"""  # noqa
+            insert_cmd = f"""{self.config.bcp_path} {schema}.{bcp_table} in "{csv_file_path}" {args_str}"""
 
             results = execute_shell_command(insert_cmd, "STREAM", BCPLogger("BCP"))
             if "Error" in results[0]:
@@ -925,7 +922,7 @@ class BCPCore():
                 get_dagster_logger().error(results[0])
                 raise RuntimeError("Non-zero exit code for bcp")
 
-        except RuntimeError as ae:
+        except RuntimeError:
             with open(error_file_path, "r") as f:
                 error_message = f.read()
 
@@ -940,7 +937,7 @@ class BCPCore():
                 error_message = f"{error_message} - column name: {error_column}"
 
             get_dagster_logger().error(f"BCP error: {error_message}")
-            raise ae
+            raise
 
     # endregion
 

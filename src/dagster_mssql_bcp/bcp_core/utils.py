@@ -1,6 +1,5 @@
 import re
 from datetime import datetime
-from typing import Tuple
 
 from dagster import (
     DynamicPartitionsDefinition,
@@ -9,7 +8,6 @@ from dagster import (
     StaticPartitionsDefinition,
     TimeWindowPartitionsDefinition,
 )
-
 
 
 def get_select_statement(table: str, schema: str, context, columns: list[str] | None = None) -> str:
@@ -81,8 +79,9 @@ def _partition_where_clause(context: OutputContext):
         )
 
     elif isinstance(
-        context.asset_partitions_def, StaticPartitionsDefinition
-    ) or isinstance(context.asset_partitions_def, DynamicPartitionsDefinition):
+        context.asset_partitions_def,
+        (StaticPartitionsDefinition, DynamicPartitionsDefinition),
+    ):
         field_name = context.definition_metadata.get("partition_expr")
         results.append(_static_where_clause(context.partition_key, field_name))
 
@@ -95,7 +94,7 @@ def _partition_where_clause(context: OutputContext):
 
 
 def _time_window_where_clause(
-    time_window: Tuple[datetime, datetime], time_column: str
+    time_window: tuple[datetime, datetime], time_column: str
 ) -> str:
     """
     Generate the WHERE clause for a time window query.

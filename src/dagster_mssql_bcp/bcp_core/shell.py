@@ -1,15 +1,15 @@
 # this is taken from dagster-shell primarily so we can override the Popen call to support windows.
 import os
 import signal
+import sys
+from collections.abc import Mapping
 from logging import Logger
 from subprocess import PIPE, STDOUT, Popen
-from typing import Mapping, Optional, Tuple
+from typing import Final
 
 import dagster._check as check
 from dagster._utils import safe_tempfile_path
-from typing_extensions import Final
 
-import sys
 OUTPUT_LOGGING_OPTIONS: Final = ["STREAM", "BUFFER", "NONE"]
 is_win = sys.platform == "win32"
 
@@ -17,10 +17,10 @@ def execute_script_file(
     shell_script_path: str,
     output_logging: str,
     log: Logger,
-    cwd: Optional[str] = None,
-    env: Optional[Mapping[str, str]] = None,
+    cwd: str | None = None,
+    env: Mapping[str, str] | None = None,
     log_shell_command: bool = True,
-) -> Tuple[str, int]:
+) -> tuple[str, int]:
     """Execute a shell script file specified by the argument ``shell_script_path``. The script will be
     invoked via ``subprocess.Popen(['bash', shell_script_path], ...)``.
 
@@ -56,7 +56,7 @@ def execute_script_file(
     env = check.opt_nullable_dict_param(env, "env", key_type=str, value_type=str)
 
     if output_logging not in OUTPUT_LOGGING_OPTIONS:
-        raise Exception("Unrecognized output_logging %s" % output_logging)
+        raise ValueError(f"Unrecognized output_logging {output_logging}")
 
     def pre_exec():
         # Restore default signal disposition and invoke setsid
@@ -86,7 +86,7 @@ def execute_script_file(
                 stderr=stderr_pipe,
                 cwd=cwd,
                 env=env,
-                preexec_fn=None,  # noqa: PLW1509
+                preexec_fn=None,
                 encoding="UTF-8",
                 shell=False
             )
@@ -131,10 +131,10 @@ def execute(
     shell_command: str,
     output_logging: str,
     log: Logger,
-    cwd: Optional[str] = None,
-    env: Optional[Mapping[str, str]] = None,
+    cwd: str | None = None,
+    env: Mapping[str, str] | None = None,
     log_shell_command: bool = True,
-) -> Tuple[str, int]:
+) -> tuple[str, int]:
     """This function is a utility for executing shell commands from within a Dagster op (or from Python in general).
     It can be used to execute shell commands on either op input data, or any data generated within a generic python op.
 
@@ -167,7 +167,7 @@ def execute(
 
     with safe_tempfile_path() as tmp_file_path:
         tmp_path = os.path.dirname(tmp_file_path)
-        log.info("Using temporary directory: %s" % tmp_path)
+        log.info(f"Using temporary directory: {tmp_path}")
 
         with open(tmp_file_path, "wb") as tmp_file:
             tmp_file.write(shell_command.encode("utf-8"))

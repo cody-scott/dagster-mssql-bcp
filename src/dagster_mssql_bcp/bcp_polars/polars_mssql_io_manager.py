@@ -1,6 +1,7 @@
+import polars as pl
+
 from dagster_mssql_bcp.bcp_core import BCPIOManagerCore, BCPResource
 
-import polars as pl
 
 class PolarsBCPIOManager(BCPIOManagerCore):
     resource: BCPResource
@@ -13,7 +14,4 @@ class PolarsBCPIOManager(BCPIOManagerCore):
         return df
 
     def check_empty(self, obj):
-        if obj is None or obj.is_empty():
-            return True
-        else:
-            return False
+        return obj is None or obj.is_empty()

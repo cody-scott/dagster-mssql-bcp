@@ -1,18 +1,18 @@
-from dagster_mssql_bcp.bcp_polars import polars_mssql_io_manager
-from dagster_mssql_bcp.bcp_polars import polars_mssql_resource
+import json
 import os
-
 from contextlib import contextmanager
-from sqlalchemy import create_engine, URL, text
+
+import polars as pl
 from dagster import (
-    build_output_context,
-    materialize,
-    asset,
     DailyPartitionsDefinition,
     StaticPartitionsDefinition,
+    asset,
+    build_output_context,
+    materialize,
 )
-import polars as pl
-import json
+from sqlalchemy import URL, create_engine, text
+
+from dagster_mssql_bcp.bcp_polars import polars_mssql_io_manager, polars_mssql_resource
 
 
 class TestPolarsBCPIO:
@@ -37,13 +37,13 @@ class TestPolarsBCPIO:
             yield conn
 
     def get_database_connection(self) -> dict[str, str]:
-        db_config = dict(
-            host=os.getenv("TARGET_DB__HOST", ""),
-            port=os.getenv("TARGET_DB__PORT", "1433"),
-            database=os.getenv("TARGET_DB__DATABASE", ""),
-            username=os.getenv("TARGET_DB__USERNAME", ""),
-            password=os.getenv("TARGET_DB__PASSWORD", ""),
-        )
+        db_config = {
+            "host": os.getenv("TARGET_DB__HOST", ""),
+            "port": os.getenv("TARGET_DB__PORT", "1433"),
+            "database": os.getenv("TARGET_DB__DATABASE", ""),
+            "username": os.getenv("TARGET_DB__USERNAME", ""),
+            "password": os.getenv("TARGET_DB__PASSWORD", ""),
+        }
 
         return db_config
 
@@ -208,7 +208,7 @@ class TestPolarsBCPIO:
             asset_key=[schema, table],
             definition_metadata={"asset_schema": asset_schema, "schema": schema},
         ) as ctx:
-            r = io_manager.handle_output(ctx, data)
+            io_manager.handle_output(ctx, data)
         with build_output_context(
             asset_key=[schema, table],
             definition_metadata={"asset_schema": asset_schema, "schema": schema},
@@ -340,7 +340,7 @@ class TestPolarsBCPIO:
             asset_key=[schema, table],
             definition_metadata={"asset_schema": asset_schema, "schema": schema},
         ) as ctx:
-            r = io_manager.handle_output(ctx, data)
+            io_manager.handle_output(ctx, data)
         with build_output_context(
             asset_key=[schema, table],
             definition_metadata={"asset_schema": asset_schema, "schema": schema},
@@ -711,13 +711,13 @@ class TestPolarsBCPIO:
             return pl.DataFrame(
                 {
                     "xml_data": [
-                        """<?xml version="1.0" encoding="UTF-8"?>
+                        b"""<?xml version="1.0" encoding="UTF-8"?>
                 <note>
                 <to>Tove</to>
                 <from>Jani</from>
                 <heading>Reminder</heading>
                 <body>Don't forget me this weekend!</body>
-                </note>""".encode("utf-8").hex()
+                </note>""".hex()
                     ]
                 }
             )

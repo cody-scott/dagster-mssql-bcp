@@ -1,6 +1,7 @@
-from dagster import asset, Definitions
-from dagster_mssql_bcp import PolarsBCPIOManager, PolarsBCPResource
 import polars as pl
+from dagster import Definitions, asset
+
+from dagster_mssql_bcp import PolarsBCPIOManager, PolarsBCPResource
 
 io_manager = PolarsBCPIOManager(
     resource=PolarsBCPResource(

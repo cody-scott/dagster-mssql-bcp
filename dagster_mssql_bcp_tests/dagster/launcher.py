@@ -1,6 +1,7 @@
 import dagster as dg
-from dagster_mssql_bcp import PolarsBCPIOManager, PolarsBCPResource
 import polars as pl
+
+from dagster_mssql_bcp import PolarsBCPIOManager, PolarsBCPResource
 
 polars_rsc = PolarsBCPResource(
     host=dg.EnvVar("TARGET_DB__HOST"),

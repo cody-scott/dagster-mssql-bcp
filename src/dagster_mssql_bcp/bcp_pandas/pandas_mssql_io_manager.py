@@ -1,6 +1,6 @@
-from dagster_mssql_bcp.bcp_core import BCPIOManagerCore, BCPResource
-
 import pandas as pd
+
+from dagster_mssql_bcp.bcp_core import BCPIOManagerCore, BCPResource
 
 
 class PandasBCPIOManager(BCPIOManagerCore):
@@ -11,7 +11,4 @@ class PandasBCPIOManager(BCPIOManagerCore):
         return df
 
     def check_empty(self, obj):
-        if obj is None or obj.empty:
-            return True
-        else:
-            return False
+        return obj is None or obj.empty

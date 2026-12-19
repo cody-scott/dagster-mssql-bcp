@@ -1,18 +1,16 @@
 from datetime import datetime
 
+import pendulum
 import pytest
 from dagster import (
-    OutputContext,
-    MultiPartitionsDefinition,
     DailyPartitionsDefinition,
+    MultiPartitionsDefinition,
+    OutputContext,
     StaticPartitionsDefinition,
 )
+from dagster._core.definitions.partitions.utils.time_window import TimeWindow
 from pytest_mock import MockerFixture
 from sqlalchemy import Connection
-
-from dagster._core.definitions.partitions.utils.time_window import TimeWindow
-
-import pendulum
 
 from dagster_mssql_bcp.bcp_core import utils
 

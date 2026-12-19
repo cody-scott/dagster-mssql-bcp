@@ -3,7 +3,7 @@ from logging import INFO, Logger
 
 from dagster import get_dagster_logger
 
-Logger.info
+
 class BCPLogger(Logger):
     dagster_logger = None
     cleaner_regex = r"(?<=-P).*(?=-f)|(?<=-U).*(?=-d)"

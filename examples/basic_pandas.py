@@ -1,6 +1,7 @@
-from dagster import asset, Definitions
-from dagster_mssql_bcp import PandasBCPIOManager, PandasBCPResource
 import pandas as pd
+from dagster import Definitions, asset
+
+from dagster_mssql_bcp import PandasBCPIOManager, PandasBCPResource
 
 io_manager = PandasBCPIOManager(
     resource=PandasBCPResource(

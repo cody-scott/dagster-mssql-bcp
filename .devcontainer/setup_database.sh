@@ -1,11 +1,11 @@
-# /bin/bash
+#!/bin/bash
 
 DBSTATUS=1
 ERRCODE=1
 i=0
 
 while [[ $DBSTATUS -ne 0 ]] && [[ $i -lt 60 ]] && [[ $ERRCODE -ne 0 ]]; do
-	i=$i+1
+	i=$((i + 1))
 	DBSTATUS=$(/opt/mssql-tools18/bin/sqlcmd -C -S $TARGET_DB__HOST,$TARGET_DB__PORT -U $TARGET_DB__USERNAME -P $TARGET_DB__PASSWORD -Q "SET NOCOUNT ON; Select SUM(state) from sys.databases")
 	ERRCODE=$?
 	sleep 1

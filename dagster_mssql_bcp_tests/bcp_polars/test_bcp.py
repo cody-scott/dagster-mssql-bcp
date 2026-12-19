@@ -1,22 +1,20 @@
+import datetime
 import os
+import tempfile
 from contextlib import contextmanager
+from pathlib import Path
 
+import pendulum
 import polars as pl
+import polars.testing as pl_testing
 import pytest
 from sqlalchemy import URL, create_engine, text
 
-from dagster_mssql_bcp.bcp_polars import polars_mssql_bcp, PolarsBCP
-from dagster_mssql_bcp.bcp_core.asset_schema import AssetSchema
 from dagster_mssql_bcp.bcp_core import BCPConnectionConfig
-
-import polars.testing as pl_testing
-
-import pendulum
-import tempfile
-import datetime
+from dagster_mssql_bcp.bcp_core.asset_schema import AssetSchema
+from dagster_mssql_bcp.bcp_polars import PolarsBCP, polars_mssql_bcp
 
 from ..fixtures import format_files
-from pathlib import Path
 
 
 class TestPolarsBCP:
@@ -60,13 +58,13 @@ class TestPolarsBCP:
             yield conn
 
     def get_database_connection(self) -> dict[str, str]:
-        db_config = dict(
-            host=os.getenv("TARGET_DB__HOST", ""),
-            port=os.getenv("TARGET_DB__PORT", "1433"),
-            database=os.getenv("TARGET_DB__DATABASE", ""),
-            username=os.getenv("TARGET_DB__USERNAME", ""),
-            password=os.getenv("TARGET_DB__PASSWORD", ""),
-        )
+        db_config = {
+            "host": os.getenv("TARGET_DB__HOST", ""),
+            "port": os.getenv("TARGET_DB__PORT", "1433"),
+            "database": os.getenv("TARGET_DB__DATABASE", ""),
+            "username": os.getenv("TARGET_DB__USERNAME", ""),
+            "password": os.getenv("TARGET_DB__PASSWORD", ""),
+        }
 
         return db_config
 
