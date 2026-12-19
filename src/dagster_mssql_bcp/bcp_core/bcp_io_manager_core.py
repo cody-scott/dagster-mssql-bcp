@@ -106,6 +106,18 @@ class BCPIOManagerCore(ConfigurableIOManager, ABC):
             add_load_uuid=add_load_uuid,
         )
 
+        # built before anything is written, so invalid metadata (such as a
+        # `columns` value that is not a list) fails the run with no data changed
+        select_query = get_select_statement(
+            table, schema, context, metadata.get("columns")
+        )
+        uuid_query = self._uuid_query(
+            schema,
+            table,
+            uuid,
+            bcp_engine._meta_column_names(asset_schema)["uuid"],
+        )
+
         get_dagster_logger().debug("Connecting to sql...")
         with connect_mssql(bcp_resource.connection_config) as connection:
             data, schema_deltas = bcp_engine._pre_bcp_stage(
@@ -147,25 +159,22 @@ class BCPIOManagerCore(ConfigurableIOManager, ABC):
 
         context.add_output_metadata(
             {
-                "query": get_select_statement(
-                    table,
-                    schema,
-                    context,
-                    (context.definition_metadata or {}).get("columns"),
-                ),
-                "uuid_query": self._uuid_query(schema, table, uuid),
+                "query": select_query,
+                "uuid_query": uuid_query,
                 "row_count": row_count,
             }
             | {"dagster/column_schema": meta_schema}
             | schema_deltas
         )
 
-    def _uuid_query(self, schema: str, table: str, uuid: str) -> str:
+    def _uuid_query(
+        self, schema: str, table: str, uuid: str, column_name: str | None = None
+    ) -> str:
         """The query, shown in the output metadata, that selects this load's rows."""
         table_name = quote_qualified((schema, "schema"), (table, "table"))
-        column = quote_identifier(
-            self.resource.load_uuid_column_name, "load_uuid_column_name"
-        )
+        if column_name is None:
+            column_name = self.resource.load_uuid_column_name
+        column = quote_identifier(column_name, "load_uuid_column_name")
         return f"SELECT * FROM {table_name} WHERE {column} = {quote_string_literal(uuid)}"
 
     @abstractmethod

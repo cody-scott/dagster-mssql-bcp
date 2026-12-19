@@ -126,13 +126,15 @@ def render_literal(value: str | datetime) -> str:
     """Render a partition value as a T-SQL literal.
 
     Strings become ``N'...'`` with ``'`` doubled. ``datetime`` objects become
-    an ISO 8601 ``'YYYY-MM-DDTHH:MM:SS[.ffffff]'`` literal, which SQL Server
-    reads the same way whatever the session's language or ``DATEFORMAT``.
-    The time zone is dropped, keeping the wall-clock time, as bound
-    ``datetime`` parameters do. Any other type raises ``TypeError``.
+    ``CAST('YYYY-MM-DDTHH:MM:SS[.ffffff]' AS DATETIME2)``: the ISO 8601 text
+    reads the same way whatever the session's language or ``DATEFORMAT``,
+    and the ``CAST`` makes the comparison a datetime one, as a bound
+    ``datetime`` parameter does, even when the column holds text. The time
+    zone is dropped, keeping the wall-clock time, as bound ``datetime``
+    parameters do. Any other type raises ``TypeError``.
     """
     if isinstance(value, datetime):
-        return "'" + _format_datetime(value) + "'"
+        return "CAST('" + _format_datetime(value) + "' AS DATETIME2)"
     if isinstance(value, str):
         return quote_string_literal(value)
     raise TypeError(

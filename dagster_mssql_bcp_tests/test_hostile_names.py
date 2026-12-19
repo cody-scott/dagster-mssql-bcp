@@ -35,7 +35,7 @@ from dagster_mssql_bcp.bcp_polars import (
 )
 
 HOSTILE = "x'; DROP TABLE dbo.canary; --"
-NAMES = ["my table", "a]b", "o'neil", "semi;colon", "ünï", HOSTILE]
+NAMES = ["my table", "a]b", "o'neil", "semi;colon", "ünï", "a?b", "a:b", HOSTILE]
 FRAMEWORKS = ["polars", "pandas"]
 
 VALUES = ["it's", "semi;colon ]"]

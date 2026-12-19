@@ -2,6 +2,8 @@
 connection records every statement and its bound parameters."""
 
 import re
+import shlex
+import sys
 
 import pytest
 
@@ -263,4 +265,93 @@ def test_replace_format_file_column_names(tmp_path):
         ["1", "SQLCHAR", "0", "20", '"\\t"', "1", "c1", "SQL_Latin1_General_CP1_CI_AS"],
         ["2", "SQLCHAR", "0", "12", '"\\t"', "2", "c2", '""'],
         ["3", "SQLCHAR", "0", "12", '"\\n"', "3", "c3", '""'],
+    ]
+
+
+def test_replace_format_file_column_names_code_page(tmp_path):
+    # bcp on Windows writes the file in the system code page, not UTF-8
+    format_file = tmp_path / "format.fmt"
+    format_file.write_bytes(
+        b"14.0\n1\n"
+        b'1       SQLCHAR             0       12      "\\n"   1     \xfcn\xef      ""\n'
+    )
+    PolarsBCP._replace_format_file_column_names(format_file)
+    assert format_file.read_bytes().splitlines()[2].split() == [
+        b"1", b"SQLCHAR", b"0", b"12", b'"\\n"', b"1", b"c1", b'""'
+    ]
+
+
+class TestMetaColumnNames:
+    @pytest.fixture
+    def asset_schema(self):
+        return AssetSchema(
+            [
+                {"name": "id", "type": "INT"},
+                {"name": "ROW_HASH", "type": "NVARCHAR", "length": 32},
+                {"name": "Load_UUID", "type": "NVARCHAR", "length": 200},
+            ]
+        )
+
+    def test_configured_names(self, engine):
+        assert engine._meta_column_names() == {
+            "hash": "row_hash",
+            "uuid": "load_uuid",
+            "datetime": "load_datetime",
+        }
+
+    def test_spelled_as_asset_schema(self, engine, asset_schema):
+        assert engine._meta_column_names(asset_schema) == {
+            "hash": "ROW_HASH",
+            "uuid": "Load_UUID",
+            "datetime": "load_datetime",
+        }
+
+    @pytest.mark.parametrize("framework", ["polars", "pandas"])
+    def test_frame_columns_match_asset_schema(self, config, asset_schema, framework):
+        import pandas as pd
+        import polars as pl
+
+        from dagster_mssql_bcp.bcp_pandas import PandasBCP
+
+        if framework == "polars":
+            engine = PolarsBCP(config=config)
+            data = pl.LazyFrame({"id": [1]})
+        else:
+            engine = PandasBCP(config=config)
+            data = pd.DataFrame({"id": [1]})
+
+        engine._add_meta_to_asset_schema(asset_schema, True, True, True)
+        data = engine._add_meta_columns(
+            data,
+            uuid_value="u",
+            column_names=engine._meta_column_names(asset_schema),
+        )
+        # failed with KeyError: 'ROW_HASH' when the frame used the config names
+        data = engine._filter_columns(data, asset_schema.get_columns(True))
+        assert engine._get_frame_columns(data) == [
+            "id", "ROW_HASH", "Load_UUID", "load_datetime"
+        ]
+
+    def test_row_hash_column_name(self, engine, connection):
+        engine._calculate_row_hash(connection, "s", "t", ["id"], "ROW_HASH")
+        assert "SET [ROW_HASH] =" in squash(connection.calls[0][0])
+
+
+def test_parse_bcp_args_quotes_config_values():
+    config = BCPConnectionConfig(
+        host="localhost",
+        port="1433",
+        database="db",
+        staging_database="stage; touch /tmp/pwned",
+        username="u $(id)",
+        password="p'w`d`",
+    )
+    args = PolarsBCP(config=config)._parse_bcp_args({})
+    if sys.platform == "win32":
+        pytest.skip("checks the POSIX shell quoting")
+    assert shlex.split(args) == [
+        "-U", "u $(id)",
+        "-P", "p'w`d`",
+        "-d", "stage; touch /tmp/pwned",
+        "-S", "localhost,1433",
     ]

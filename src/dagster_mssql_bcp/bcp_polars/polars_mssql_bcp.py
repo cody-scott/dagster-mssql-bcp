@@ -15,16 +15,18 @@ class PolarsBCP(BCPCore):
         add_hash: bool = True,
         add_uuid: bool = True,
         add_datetime: bool = True,
+        column_names: dict[str, str] | None = None,
     ):
         """
         Adds the meta columns to the dataframe.
         Calculation of the actual row hash is deferred until loaded into SQL.
         """
+        names = column_names or self._meta_column_names()
         columns_to_add = []
         if add_hash:
-            columns_to_add.append(pl.lit(None).alias(self.config.row_hash_column_name))
+            columns_to_add.append(pl.lit(None).alias(names["hash"]))
         if add_uuid:
-            columns_to_add.append(pl.lit(uuid_value).alias(self.config.load_uuid_column_name))
+            columns_to_add.append(pl.lit(uuid_value).alias(names["uuid"]))
         if add_datetime:
             columns_to_add.append(
                 pl.lit(
@@ -34,7 +36,7 @@ class PolarsBCP(BCPCore):
                     .replace("Z", "+00:00")
                 )
                 .str.to_datetime(time_zone="UTC")
-                .alias(self.config.load_datetime_column_name)
+                .alias(names["datetime"])
             )
 
         return data.with_columns(columns_to_add)

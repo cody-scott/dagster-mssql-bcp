@@ -370,6 +370,7 @@ class BCPCore:
             add_hash=add_row_hash,
             add_datetime=add_load_datetime,
             add_uuid=add_load_uuid,
+            column_names=self._meta_column_names(asset_schema),
         )
 
         get_dagster_logger().debug("Adding identity columns to frame")
@@ -449,7 +450,11 @@ class BCPCore:
 
         if add_row_hash:
             self._calculate_row_hash(
-                connection, schema, staging_table, asset_schema.get_hash_columns()
+                connection,
+                schema,
+                staging_table,
+                asset_schema.get_hash_columns(),
+                self._meta_column_names(asset_schema)["hash"],
             )
 
         self._insert_and_drop_bcp_table(
@@ -507,6 +512,28 @@ class BCPCore:
         return asset_schema
 
     # region pre load
+    def _meta_column_names(
+        self, asset_schema: AssetSchema | None = None
+    ) -> dict[str, str]:
+        """Names of the meta columns, keyed ``hash``, ``uuid`` and ``datetime``.
+
+        A meta column already in ``asset_schema`` under another case (an
+        asset schema column ``ROW_HASH`` for ``row_hash_column_name``
+        ``row_hash``) is named as the asset schema spells it, because frame
+        column names are case sensitive.
+        """
+        names = {
+            "hash": self.config.row_hash_column_name,
+            "uuid": self.config.load_uuid_column_name,
+            "datetime": self.config.load_datetime_column_name,
+        }
+        if asset_schema is None:
+            return names
+        by_casefold = {_.casefold(): _ for _ in asset_schema.get_columns()}
+        return {
+            key: by_casefold.get(name.casefold(), name) for key, name in names.items()
+        }
+
     def _add_meta_to_asset_schema(
         self,
         asset_schema,
@@ -624,6 +651,7 @@ class BCPCore:
         add_hash: bool = True,
         add_uuid: bool = True,
         add_datetime: bool = True,
+        column_names: dict[str, str] | None = None,
     ):
         """
         Adds metadata columns to the given data.
@@ -638,6 +666,9 @@ class BCPCore:
             add_hash (bool): If True, a hash column will be added to the data. Default is True.
             add_uuid (bool): If True, a UUID column will be added to the data. Default is True.
             add_datetime (bool): If True, a datetime column will be added to the data. Default is True.
+            column_names (dict[str, str] | None): The meta column names, keyed
+                ``hash``, ``uuid`` and ``datetime``, as ``_meta_column_names``
+                returns them. Defaults to the configured names.
         """
         raise NotImplementedError
 
@@ -903,13 +934,14 @@ class BCPCore:
         """
 
         bcp_args = {}
+        # these come from config and may hold shell characters, so quote them
         if self.config.username is not None:
-            bcp_args["-U"] = self.config.username
+            bcp_args["-U"] = _shell_argument(self.config.username)
         if self.config.password is not None:
-            bcp_args["-P"] = self.config.password
+            bcp_args["-P"] = _shell_argument(self.config.password)
 
-        bcp_args["-d"] = self.config.staging_database
-        bcp_args["-S"] = f'"{self.config.host},{self.config.port}"'
+        bcp_args["-d"] = _shell_argument(self.config.staging_database)
+        bcp_args["-S"] = _shell_argument(f"{self.config.host},{self.config.port}")
 
         bcp_args = bcp_args | additional_args
         bcp_args = bcp_args | self.config.bcp_arguments
@@ -966,7 +998,12 @@ class BCPCore:
         ``my col`` makes it read the wrong number of fields. It matches
         columns by server column order, so the names are only informational.
         """
-        lines = format_file.read_text(encoding="utf-8").splitlines(keepends=True)
+        # surrogateescape: bcp writes the file in the system code page, which
+        # is not UTF-8 on Windows. Undecodable bytes are only ever in the
+        # names this replaces, and pass through unchanged everywhere else.
+        lines = format_file.read_text(
+            encoding="utf-8", errors="surrogateescape"
+        ).splitlines(keepends=True)
         out = []
         for line in lines:
             match = cls._FORMAT_FILE_COLUMN.match(line.rstrip("\r\n"))
@@ -976,7 +1013,7 @@ class BCPCore:
                     f"{match['head']}c{match['order']}{match['collation']}{ending}"
                 )
             out.append(line)
-        format_file.write_text("".join(out), encoding="utf-8")
+        format_file.write_text("".join(out), encoding="utf-8", errors="surrogateescape")
 
     def _insert_with_bcp(
         self,
@@ -1172,7 +1209,12 @@ class BCPCore:
         execute_sql(connection, f"DROP TABLE {staging_name}")
 
     def _calculate_row_hash(
-        self, connection: Connection, schema: str, table: str, columns: list[str]
+        self,
+        connection: Connection,
+        schema: str,
+        table: str,
+        columns: list[str],
+        row_hash_column_name: str | None = None,
     ):
         """
         Calculates and updates the row hash for a given table in the database.
@@ -1200,9 +1242,9 @@ class BCPCore:
             (schema, "schema"),
             (table, "staging table"),
         )
-        row_hash_column = quote_identifier(
-            self.config.row_hash_column_name, "row_hash_column_name"
-        )
+        if row_hash_column_name is None:
+            row_hash_column_name = self.config.row_hash_column_name
+        row_hash_column = quote_identifier(row_hash_column_name, "row_hash_column_name")
         update_sql = f"""
         UPDATE {table_name}
         SET {row_hash_column} = {hash_sql}

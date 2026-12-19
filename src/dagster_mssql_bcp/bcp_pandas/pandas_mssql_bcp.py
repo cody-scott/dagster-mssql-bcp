@@ -16,15 +16,17 @@ class PandasBCP(BCPCore):
         add_hash: bool = True,
         add_uuid: bool = True,
         add_datetime: bool = True,
+        column_names: dict[str, str] | None = None,
     ):
+        names = column_names or self._meta_column_names()
         if add_hash:
-            data[self.config.row_hash_column_name] = None
+            data[names["hash"]] = None
 
         if add_uuid:
-            data[self.config.load_uuid_column_name] = uuid_value
+            data[names["uuid"]] = uuid_value
 
         if add_datetime:
-            data[self.config.load_datetime_column_name] = (
+            data[names["datetime"]] = (
                 pendulum.now()
                 .to_iso8601_string()
                 .replace("T", " ")

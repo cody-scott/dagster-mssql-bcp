@@ -248,8 +248,8 @@ def test___get_select_statement(
     assert target == result
 
     target += (
-        " WHERE [sample_field] >= '2020-01-01T00:00:00'"
-        " AND [sample_field] < '2020-01-02T00:00:00'"
+        " WHERE [sample_field] >= CAST('2020-01-01T00:00:00' AS DATETIME2)"
+        " AND [sample_field] < CAST('2020-01-02T00:00:00' AS DATETIME2)"
     )
     result = utils.get_select_statement(
         "table", "schema", output_context__time_partition
@@ -286,8 +286,8 @@ def test_get_select_statement_static_value_is_escaped(
 def test_get_select_statement_multi(output_context__multi_partition):
     result = utils.get_select_statement("t", "s", output_context__multi_partition)
     assert result == (
-        "SELECT * FROM [s].[t] WHERE [date_field] >= '2020-01-01T00:00:00' "
-        "AND [date_field] < '2020-01-02T00:00:00' AND [static_field] = N'static_key'"
+        "SELECT * FROM [s].[t] WHERE [date_field] >= CAST('2020-01-01T00:00:00' AS DATETIME2) "
+        "AND [date_field] < CAST('2020-01-02T00:00:00' AS DATETIME2) AND [static_field] = N'static_key'"
     )
 
 

@@ -134,15 +134,15 @@ def test_quote_string_literal_rejects_nul_and_non_strings():
 
 
 def test_render_literal_datetime():
-    assert render_literal(datetime(2020, 1, 2, 3, 4, 5)) == "'2020-01-02T03:04:05'"
+    assert render_literal(datetime(2020, 1, 2, 3, 4, 5)) == "CAST('2020-01-02T03:04:05' AS DATETIME2)"
     assert render_literal(datetime(2020, 1, 2, 3, 4, 5, 6)) == (
-        "'2020-01-02T03:04:05.000006'"
+        "CAST('2020-01-02T03:04:05.000006' AS DATETIME2)"
     )
 
 
 def test_render_literal_datetime_drops_time_zone():
     value = datetime(2020, 1, 2, 3, 4, 5, tzinfo=timezone(timedelta(hours=-5)))
-    assert render_literal(value) == "'2020-01-02T03:04:05'"
+    assert render_literal(value) == "CAST('2020-01-02T03:04:05' AS DATETIME2)"
 
 
 def test_render_literal_string():
