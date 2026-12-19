@@ -227,8 +227,50 @@ class TestLoadBcpValidation:
                 schema="s",
                 table="t",
                 asset_schema=[{"name": "a", "type": "INT"}],
-                uuid="1; DROP TABLE dbo.canary",
+                uuid=123,  # type: ignore[arg-type]
             )
+
+    @pytest.mark.parametrize(
+        "uuid, staging_suffix",
+        [
+            ("nightly-2024-01-01", "11111111_1111_4111_8111_111111111111"),
+            ("1; DROP TABLE dbo.canary", "11111111_1111_4111_8111_111111111111"),
+            (
+                "ABCDEF00-0000-4000-8000-000000000001",
+                "abcdef00_0000_4000_8000_000000000001",
+            ),
+        ],
+    )
+    def test_any_string_uuid_is_kept(self, engine, monkeypatch, uuid, staging_suffix):
+        """The caller's uuid is stored as given; only the staging table name
+        uses a canonical UUID, the caller's when it parses as one."""
+        from dagster_mssql_bcp.bcp_core import bcp_core
+
+        monkeypatch.setattr(
+            bcp_core, "uuid4", lambda: "11111111-1111-4111-8111-111111111111"
+        )
+        from contextlib import nullcontext
+
+        import polars as pl
+
+        monkeypatch.setattr(bcp_core, "connect_mssql", lambda *a, **k: nullcontext())
+        seen = {}
+
+        def stop(**kwargs):
+            seen.update(kwargs)
+            raise RuntimeError("stop")
+
+        monkeypatch.setattr(engine, "_pre_bcp_stage", stop)
+        with pytest.raises(RuntimeError, match="stop"):
+            engine.load_bcp(
+                data=pl.DataFrame({"a": [1]}),
+                schema="s",
+                table="t",
+                asset_schema=[{"name": "a", "type": "INT"}],
+                uuid=uuid,
+            )
+        assert seen["uuid"] == uuid
+        assert seen["staging_table"] == f"t_staging_{staging_suffix}"
 
     @pytest.mark.parametrize(
         "schema, table, match",
@@ -406,3 +448,57 @@ def test_bcp_command_logged_without_password(config, monkeypatch):
     assert log_shell_command is False
     assert "s3cret-pw" not in "".join(logged)
     assert "-P ***" in "".join(logged)
+
+
+class TestBcpErrorReport:
+    """When bcp fails, the RuntimeError is raised with the column named, even
+    if the platform default encoding cannot decode the files."""
+
+    @pytest.fixture
+    def cp1252_default(self, monkeypatch):
+        """Make files opened without an encoding decode as cp1252, as on
+        Windows."""
+        import builtins
+        import io
+        import pathlib
+
+        real_open = builtins.open
+
+        def open_cp1252(file, mode="r", *args, **kwargs):
+            if "b" not in mode and len(args) < 2 and "encoding" not in kwargs:
+                kwargs["encoding"] = "cp1252"
+            return real_open(file, mode, *args, **kwargs)
+
+        monkeypatch.setattr(builtins, "open", open_cp1252)
+        monkeypatch.setattr(io, "open", open_cp1252)
+        real_read_text = pathlib.Path.read_text
+
+        def read_text(self, encoding=None, errors=None, *args, **kwargs):
+            return real_read_text(self, encoding or "cp1252", errors, *args, **kwargs)
+
+        monkeypatch.setattr(pathlib.Path, "read_text", read_text)
+
+    def run(self, engine, monkeypatch, tmp_path, error_text):
+        csv_file = tmp_path / "data.csv"
+        # "\u3041" is b"\xe3\x81\x81" in UTF-8; 0x81 is undefined in cp1252
+        csv_file.write_bytes("a\t\u3041\n1\tx\n".encode("utf-8"))
+        error_file = tmp_path / "error.txt"
+        if error_text is not None:
+            error_file.write_bytes(error_text.encode("utf-8"))
+        monkeypatch.setattr(engine, "_run_bcp", lambda *a, **k: ("Error", 1))
+        with pytest.raises(RuntimeError, match="BCP failure"):
+            engine._insert_with_bcp(
+                "s", "t", csv_file, tmp_path / "format.fmt", error_file
+            )
+
+    def test_non_ascii_column_named(
+        self, engine, monkeypatch, tmp_path, cp1252_default, caplog
+    ):
+        import logging
+
+        with caplog.at_level(logging.ERROR):
+            self.run(engine, monkeypatch, tmp_path, "#@ Row 1, Column 2: \u3041\n")
+        assert "column name: \u3041" in caplog.text
+
+    def test_missing_error_file(self, engine, monkeypatch, tmp_path):
+        self.run(engine, monkeypatch, tmp_path, None)

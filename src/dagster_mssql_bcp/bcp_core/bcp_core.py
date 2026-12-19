@@ -218,7 +218,7 @@ class BCPCore:
             add_row_hash (bool, optional): Whether to add a row hash column. Defaults to True.
             add_load_datetime (bool, optional): Whether to add a load timestamp column. Defaults to True.
             add_load_uuid (bool, optional): Whether to add a load UUID column. Defaults to True.
-            uuid (str | None, optional): UUID for the load operation. If None, a new UUID will be generated. Defaults to None.
+            uuid (str | None, optional): Value stored in the load UUID column for this load. Any string is accepted and stored unchanged. If None, a new UUID will be generated. Defaults to None.
             process_datetime (bool | None, optional): Whether to process datetime columns. Defaults to None.
             process_replacements (bool | None, optional): Whether to process value replacements. Defaults to None.
         Returns:
@@ -243,8 +243,15 @@ class BCPCore:
         validate_identifier(table, "table")
         if uuid is None:
             uuid = str(uuid4())
-        uuid = validate_uuid(uuid)
-        uuid_table = uuid.replace("-", "_")
+        if not isinstance(uuid, str):
+            raise ValueError(f"Invalid uuid {uuid!r}: must be a string")  # noqa: TRY004
+        # the caller's value is stored as given; only the staging table name
+        # needs a safe suffix, so use a canonical UUID there
+        try:
+            staging_suffix = validate_uuid(uuid)
+        except ValueError:
+            staging_suffix = str(uuid4())
+        uuid_table = staging_suffix.replace("-", "_")
         staging_table = validate_identifier(
             f"{table}_staging_{uuid_table}", "staging table"
         )
@@ -1071,8 +1078,14 @@ class BCPCore:
                 raise RuntimeError("Non-zero exit code for bcp")
 
         except RuntimeError:
-            with open(error_file_path, "r") as f:
-                error_message = f.read()
+            # read as UTF-8 with errors="replace", not the platform default
+            # (cp1252 on Windows), so decoding never hides the bcp error
+            try:
+                error_message = error_file_path.read_text(
+                    encoding="utf-8", errors="replace"
+                )
+            except OSError:
+                error_message = ""
 
             error_message = error_message.split("\n")[0]
             column_regex = r"(?<=Column )\d+"
@@ -1080,7 +1093,9 @@ class BCPCore:
             if column_number is not None:
                 column_number = int(column_number.group(0))
                 error_column = list(
-                    csv_file_path.read_text().splitlines()[0].split("\t")
+                    csv_file_path.read_text(encoding="utf-8", errors="replace")
+                    .splitlines()[0]
+                    .split("\t")
                 )[column_number - 1]
                 error_message = f"{error_message} - column name: {error_column}"
 

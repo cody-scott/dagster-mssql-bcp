@@ -187,19 +187,23 @@ def test_asset_schema_none_with_hostile_table(framework):
 
 
 @pytest.mark.parametrize("framework", FRAMEWORKS)
-def test_invalid_uuid_raises_before_any_table_is_created(framework):
-    table = "invalid_uuid_table"
+def test_hostile_uuid_is_stored_as_given(framework):
+    """Any string is accepted as the load uuid and stored unchanged; the
+    staging table gets a generated suffix instead."""
+    table = "hostile_uuid_table"
     drop_table("dbo", table)
     engine = make_engine(framework)
-    with pytest.raises(ValueError, match="Invalid uuid"):
-        engine.load_bcp(
-            data=make_frame(framework, {"a": [1]}),
-            schema="dbo",
-            table=table,
-            asset_schema=[{"name": "a", "type": "INT"}],
-            uuid="not-a-uuid'; DROP TABLE dbo.canary; --",
-        )
-    assert not table_exists("dbo", table)
+    uuid = "not-a-uuid'; DROP TABLE dbo.canary; --"
+    result = engine.load_bcp(
+        data=make_frame(framework, {"a": [1]}),
+        schema="dbo",
+        table=table,
+        asset_schema=[{"name": "a", "type": "INT"}],
+        uuid=uuid,
+    )
+    assert result["uuid"] == uuid
+    assert read_rows("dbo", table, ["a", "load_uuid"]) == [(1, uuid)]
+    drop_table("dbo", table)
 
 
 @pytest.mark.parametrize("framework", FRAMEWORKS)
