@@ -1,4 +1,4 @@
-from collections.abc import Generator
+from collections.abc import Generator, Sequence
 from contextlib import contextmanager
 from typing import Any
 
@@ -31,3 +31,13 @@ def connect_mssql(
             connection_url, fast_executemany=True, hide_parameters=True
         ).begin() as conn:
             yield conn
+
+
+def execute_sql(connection: Connection, sql: str, params: Sequence[Any] = ()):
+    """Run ``sql`` with ``?`` placeholders bound to ``params``.
+
+    Goes straight to the driver rather than through ``sqlalchemy.text``,
+    which would read a ``:name`` inside a quoted identifier such as
+    ``[a:b]`` as a bind parameter.
+    """
+    return connection.exec_driver_sql(sql, tuple(params))

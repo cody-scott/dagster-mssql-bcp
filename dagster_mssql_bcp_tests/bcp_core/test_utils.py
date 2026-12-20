@@ -98,124 +98,232 @@ def connection_mock(mocker: MockerFixture):
     return mock
 
 
-def test__static_where_clause():
-    input_value = "hello"
-    input_column = "sample"
-    target = f"""{input_column} LIKE '{input_value}'"""
-    result = utils._static_where_clause(input_value, input_column)
-    assert result == target
+def test__static_condition():
+    assert utils._static_condition("hello", "sample") == ("[sample]", "=", "hello")
 
 
-def test___time_window_where_clause():
+def test__static_condition_quotes_column():
+    assert utils._static_condition("v", "my col]") == ("[my col]]]", "=", "v")
+
+
+def test__static_condition_rejects_non_string_key():
+    with pytest.raises(ValueError, match="Invalid partition key"):
+        utils._static_condition(1, "sample")
+
+
+def test___time_window_conditions():
     _start = datetime(2020, 1, 1)
     _end = datetime(2021, 1, 1)
-    datetime_format = "%Y-%m-%d %H:%M:%S"
-    time_column = "sample"
-    target = f"""{time_column} >= '{_start.strftime(datetime_format)}' AND {time_column} < '{_end.strftime(datetime_format)}'"""
-    result = utils._time_window_where_clause((_start, _end), time_column)
-    assert result == target
+    result = utils._time_window_conditions((_start, _end), "sample")
+    assert result == [("[sample]", ">=", _start), ("[sample]", "<", _end)]
 
+
+def test___time_window_conditions_drop_time_zone():
+    start = pendulum.datetime(2020, 1, 1, 6, tz="America/Toronto")
+    end = pendulum.datetime(2020, 1, 2, 6, tz="America/Toronto")
+    result = utils._time_window_conditions((start, end), "sample")
+    assert result[0][2] == datetime(2020, 1, 1, 6)
+    assert result[0][2].tzinfo is None
+    assert result[1][2] == datetime(2020, 1, 2, 6)
+
+
+def test___time_window_conditions_reject_strings():
+    with pytest.raises(TypeError, match="must be datetimes"):
+        utils._time_window_conditions(("2020-01-01", "2020-01-02"), "sample")  # type: ignore
 
 
 def test_static___partition_where_clause(output_context__static_partition):
-    target = "WHERE sample_field LIKE 'sample_key'"
     result = utils._partition_where_clause(output_context__static_partition)
-    assert target == result
+    assert result == ("WHERE [sample_field] = ?", ["sample_key"])
 
 
 def test_static___partition_where_clause_with_quote(
     output_context__static_partition_with_quote,
 ):
-    target = "WHERE sample_field LIKE 'sample_key''with_quote'''"
-    "sample_key'with_quote'"
+    # the value is bound, never pasted into the SQL
     result = utils._partition_where_clause(output_context__static_partition_with_quote)
-    assert target == result
+    assert result == ("WHERE [sample_field] = ?", ["sample_key'with_quote'"])
 
 
 def test_time__partition_where_clause(output_context__time_partition):
-    target = "WHERE sample_field >= '2020-01-01 00:00:00' AND sample_field < '2020-01-02 00:00:00'"
     result = utils._partition_where_clause(output_context__time_partition)
-    assert target == result
+    assert result == (
+        "WHERE [sample_field] >= ? AND [sample_field] < ?",
+        [datetime(2020, 1, 1), datetime(2020, 1, 2)],
+    )
 
 
 def test_multi__partition_where_clause(output_context__multi_partition):
     ctx = output_context__multi_partition
-    target = "WHERE date_field >= '2020-01-01 00:00:00' AND date_field < '2020-01-02 00:00:00' AND static_field LIKE 'static_key'"
     result = utils._partition_where_clause(ctx)
-    assert target == result
+    assert result == (
+        "WHERE [date_field] >= ? AND [date_field] < ? AND [static_field] = ?",
+        [datetime(2020, 1, 1), datetime(2020, 1, 2), "static_key"],
+    )
 
 
 def test_no_partitions__partition_where_clause(output_context__no_partitions_mock):
-    assert utils._partition_where_clause(output_context__no_partitions_mock) == ""
+    assert utils._partition_where_clause(output_context__no_partitions_mock) == ("", [])
+
+
+def test_partition_expr_with_space(output_context__static_partition):
+    ctx = output_context__static_partition
+    ctx.definition_metadata = {"partition_expr": "event date"}
+    assert utils._partition_where_clause(ctx) == (
+        "WHERE [event date] = ?",
+        ["sample_key"],
+    )
+
+
+def test_partition_expr_is_a_column_name_not_sql(output_context__static_partition):
+    ctx = output_context__static_partition
+    ctx.definition_metadata = {"partition_expr": "CAST(ts AS DATE)"}
+    sql, _ = utils._partition_where_clause(ctx)
+    assert sql == "WHERE [CAST(ts AS DATE)] = ?"
+
+
+def test_invalid_partition_expr_raises(output_context__static_partition):
+    ctx = output_context__static_partition
+    ctx.definition_metadata = {"partition_expr": "a\tb"}
+    with pytest.raises(ValueError, match="Invalid partition_expr name"):
+        utils._partition_where_clause(ctx)
+
+
+def test_missing_partition_expr_raises(output_context__static_partition):
+    ctx = output_context__static_partition
+    ctx.definition_metadata = {}
+    with pytest.raises(ValueError, match="partition_expr"):
+        utils._partition_where_clause(ctx)
+
+
+def test_multi_partition_expr_must_be_dict(output_context__multi_partition):
+    ctx = output_context__multi_partition
+    ctx.definition_metadata = {"partition_expr": "date_field"}
+    with pytest.raises(ValueError, match="must be a dict"):
+        utils._partition_where_clause(ctx)
+
+
+_EXISTS = (
+    "IF EXISTS (SELECT * FROM INFORMATION_SCHEMA.TABLES "
+    "WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?) "
+)
 
 
 def test_time__get_cleanup_statement(output_context__time_partition):
-    table_name = "table"
-    schema_name = "schema"
-    target = f"IF EXISTS (SELECT * FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = 'schema' AND TABLE_NAME = 'table') DELETE FROM {schema_name}.{table_name} WHERE sample_field >= '2020-01-01 00:00:00' AND sample_field < '2020-01-02 00:00:00'"
     result = utils.get_cleanup_statement(
-        table_name, schema_name, output_context__time_partition
+        "table", "schema", output_context__time_partition
     )
-    assert target == result
+    assert result == (
+        _EXISTS
+        + "DELETE FROM [schema].[table] WHERE [sample_field] >= ? AND [sample_field] < ?",
+        ["schema", "table", datetime(2020, 1, 1), datetime(2020, 1, 2)],
+    )
 
 
 def test_no_partition__get_cleanup_statement(output_context__no_partitions_mock):
-    table_name = "table"
-    schema_name = "schema"
-    target = f"IF EXISTS (SELECT * FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = 'schema' AND TABLE_NAME = 'table') DELETE FROM {schema_name}.{table_name}"
     result = utils.get_cleanup_statement(
-        table_name, schema_name, output_context__no_partitions_mock
+        "table", "schema", output_context__no_partitions_mock
     )
-    assert target == result
+    assert result == (_EXISTS + "DELETE FROM [schema].[table]", ["schema", "table"])
+
+
+def test_cleanup_statement_hostile_names(output_context__static_partition):
+    hostile = "x'; DROP TABLE dbo.canary; --"
+    ctx = output_context__static_partition
+    ctx.partition_key = hostile
+    sql, params = utils.get_cleanup_statement(hostile, "a]b", ctx)
+    assert sql == (
+        _EXISTS + "DELETE FROM [a]]b].[x'; DROP TABLE dbo.canary; --] WHERE [sample_field] = ?"
+    )
+    assert params == ["a]b", hostile, hostile]
 
 
 def test___get_select_statement(
     output_context__no_partitions_mock, output_context__time_partition
 ):
-    target = "SELECT * FROM schema.table"
+    target = "SELECT * FROM [schema].[table]"
     result = utils.get_select_statement(
-        "table", "schema", output_context__no_partitions_mock 
+        "table", "schema", output_context__no_partitions_mock
     )
     assert target == result
 
-    target += " WHERE sample_field >= '2020-01-01 00:00:00' AND sample_field < '2020-01-02 00:00:00'"
+    target += (
+        " WHERE [sample_field] >= CAST('2020-01-01T00:00:00' AS DATETIME2)"
+        " AND [sample_field] < CAST('2020-01-02T00:00:00' AS DATETIME2)"
+    )
     result = utils.get_select_statement(
         "table", "schema", output_context__time_partition
     )
     assert target == result
 
 
-def test__special_character_search():
-    # Test case 1: Value without special characters
-    value = "Hello World"
-    assert utils._special_character_search(value) is None
+def test_get_select_statement_columns(output_context__no_partitions_mock):
+    result = utils.get_select_statement(
+        "t", "s", output_context__no_partitions_mock, ["id", "event date", "a]b"]
+    )
+    assert result == "SELECT [id], [event date], [a]]b] FROM [s].[t]"
 
-    # Test case 2: Value with special characters
-    value = "Hello; World"
-    with pytest.raises(AssertionError) as ae:
-        utils._special_character_search(value)
-    assert (
-        str(ae.value)
-        == f"Value {value} contains special characters like ; or (). Cannot process..."
+
+@pytest.mark.parametrize("columns", ["id", []])
+def test_get_select_statement_columns_must_be_list(
+    output_context__no_partitions_mock, columns
+):
+    with pytest.raises(ValueError, match="Invalid columns"):
+        utils.get_select_statement("t", "s", output_context__no_partitions_mock, columns)
+
+
+def test_get_select_statement_static_value_is_escaped(
+    output_context__static_partition_with_quote,
+):
+    result = utils.get_select_statement(
+        "t", "s", output_context__static_partition_with_quote
+    )
+    assert result == (
+        "SELECT * FROM [s].[t] WHERE [sample_field] = N'sample_key''with_quote'''"
     )
 
-    # Test case 3: Value with special characters
-    value = "Hello() World"
-    with pytest.raises(AssertionError) as ae:
-        utils._special_character_search(value)
-    assert (
-        str(ae.value)
-        == f"Value {value} contains special characters like ; or (). Cannot process..."
+
+def test_get_select_statement_multi(output_context__multi_partition):
+    result = utils.get_select_statement("t", "s", output_context__multi_partition)
+    assert result == (
+        "SELECT * FROM [s].[t] WHERE [date_field] >= CAST('2020-01-01T00:00:00' AS DATETIME2) "
+        "AND [date_field] < CAST('2020-01-02T00:00:00' AS DATETIME2) AND [static_field] = N'static_key'"
     )
 
-    # Test case 4: Value with special characters
-    value = "Hello' World"
-    assert utils._special_character_search(value) is None
 
-    # Test case 5: Value with special characters
-    value = 'Hello" World'
-    assert utils._special_character_search(value) is None
+def test_get_select_statement_hostile_names(output_context__no_partitions_mock):
+    with pytest.raises(ValueError, match="Invalid table name"):
+        utils.get_select_statement("a\nb", "dbo", output_context__no_partitions_mock)
+    result = utils.get_select_statement(
+        "x'; DROP TABLE dbo.canary; --", "o'neil", output_context__no_partitions_mock
+    )
+    assert result == "SELECT * FROM [o'neil].[x'; DROP TABLE dbo.canary; --]"
 
-    # Test case 6: Value with path
-    value = "a/v/c.excel"
-    assert utils._special_character_search(value) is None
+
+@pytest.mark.parametrize("sql_type", ["NVARCHAR", "varchar"])
+def test_time_window_text_column_compares_as_string(
+    output_context__time_partition, sql_type
+):
+    ctx = output_context__time_partition
+    ctx.definition_metadata = {
+        "partition_expr": "sample_field",
+        "asset_schema": [{"name": "Sample_Field", "type": sql_type, "length": 20}],
+    }
+    assert utils.get_select_statement("t", "s", ctx) == (
+        "SELECT * FROM [s].[t] WHERE [sample_field] >= N'2020-01-01 00:00:00'"
+        " AND [sample_field] < N'2020-01-02 00:00:00'"
+    )
+    _, params = utils.get_cleanup_statement("t", "s", ctx)
+    assert params == ["s", "t", "2020-01-01 00:00:00", "2020-01-02 00:00:00"]
+
+
+def test_time_window_datetime_column_compares_as_datetime(
+    output_context__time_partition,
+):
+    ctx = output_context__time_partition
+    ctx.definition_metadata = {
+        "partition_expr": "sample_field",
+        "asset_schema": [{"name": "sample_field", "type": "DATETIME2"}],
+    }
+    _, params = utils.get_cleanup_statement("t", "s", ctx)
+    assert params == ["s", "t", datetime(2020, 1, 1), datetime(2020, 1, 2)]

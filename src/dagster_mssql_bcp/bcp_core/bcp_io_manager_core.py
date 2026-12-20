@@ -13,7 +13,13 @@ from sqlalchemy import URL
 
 from .asset_schema import AssetSchema
 from .bcp_resource import BCPResource
-from .mssql_connection import connect_mssql
+from .mssql_connection import connect_mssql, execute_sql
+from .sql_safety import (
+    quote_identifier,
+    quote_qualified,
+    quote_string_literal,
+    validate_identifier,
+)
 from .utils import get_cleanup_statement, get_select_statement
 
 
@@ -61,8 +67,8 @@ class BCPIOManagerCore(ConfigurableIOManager, ABC):
         else:
             schema, table = context.asset_key.path[-2], context.asset_key.path[-1]
 
-        schema = metadata.get("schema", schema)
-        table = metadata.get("table", table)
+        schema = validate_identifier(metadata.get("schema", schema), "schema")
+        table = validate_identifier(metadata.get("table", table), "table")
 
         _asset_schema = metadata.get("asset_schema")
         if _asset_schema is None:
@@ -89,7 +95,7 @@ class BCPIOManagerCore(ConfigurableIOManager, ABC):
 
         uuid = str(uuid4())
         uuid_table = uuid.replace("-", "_").split("_")[0]
-        staging_table = f"{table}__io__{uuid_table}"
+        staging_table = validate_identifier(f"{table}__io__{uuid_table}", "staging table")
 
         obj = bcp_engine._rename_columns(obj, asset_schema.get_rename_dict())
 
@@ -98,6 +104,18 @@ class BCPIOManagerCore(ConfigurableIOManager, ABC):
             add_row_hash=add_row_hash,
             add_load_datetime=add_load_datetime,
             add_load_uuid=add_load_uuid,
+        )
+
+        # built before anything is written, so invalid metadata (such as a
+        # `columns` value that is not a list) fails the run with no data changed
+        select_query = get_select_statement(
+            table, schema, context, metadata.get("columns")
+        )
+        uuid_query = self._uuid_query(
+            schema,
+            table,
+            uuid,
+            bcp_engine._meta_column_names(asset_schema)["uuid"],
         )
 
         get_dagster_logger().debug("Connecting to sql...")
@@ -121,8 +139,8 @@ class BCPIOManagerCore(ConfigurableIOManager, ABC):
 
         get_dagster_logger().debug("Connecting to sql...")
         with connect_mssql(bcp_resource.connection_config) as connection:
-            cleanup_sql = get_cleanup_statement(table, schema, context)
-            connection.exec_driver_sql(cleanup_sql)
+            cleanup_sql, cleanup_params = get_cleanup_statement(table, schema, context)
+            execute_sql(connection, cleanup_sql, cleanup_params)
             row_count = bcp_engine._post_bcp_stage(
                 connection=connection,
                 data=obj,
@@ -141,18 +159,23 @@ class BCPIOManagerCore(ConfigurableIOManager, ABC):
 
         context.add_output_metadata(
             {
-                "query": get_select_statement(
-                    table,
-                    schema,
-                    context,
-                    (context.definition_metadata or {}).get("columns"),
-                ),
-                "uuid_query": f"SELECT * FROM {schema}.{table} WHERE load_uuid = '{uuid}'",
+                "query": select_query,
+                "uuid_query": uuid_query,
                 "row_count": row_count,
             }
             | {"dagster/column_schema": meta_schema}
             | schema_deltas
         )
+
+    def _uuid_query(
+        self, schema: str, table: str, uuid: str, column_name: str | None = None
+    ) -> str:
+        """The query, shown in the output metadata, that selects this load's rows."""
+        table_name = quote_qualified((schema, "schema"), (table, "table"))
+        if column_name is None:
+            column_name = self.resource.load_uuid_column_name
+        column = quote_identifier(column_name, "load_uuid_column_name")
+        return f"SELECT * FROM {table_name} WHERE {column} = {quote_string_literal(uuid)}"
 
     @abstractmethod
     def check_empty(self, obj) -> bool:

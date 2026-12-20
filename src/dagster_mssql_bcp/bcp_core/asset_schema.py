@@ -1,9 +1,10 @@
 import copy
 from typing import ClassVar
 
-from sqlalchemy import Connection, text
+from sqlalchemy import Connection
 
-from .sql_safety import validate_identifier
+from .mssql_connection import execute_sql
+from .sql_safety import quote_identifier, validate_identifier
 
 
 class AssetSchema:
@@ -201,24 +202,35 @@ class AssetSchema:
         the schema is not empty
         every column only uses known keys, with values of the right type
         every column has a valid name (and alias) and a supported type
-        all columns have a unique name (after aliasing)
+        all columns have a unique name (after aliasing), ignoring case
         """
         if len(self.schema) == 0:
             raise ValueError("asset schema is empty")
 
-        columns = {}
+        # keyed by casefolded name: SQL Server's default collation is case
+        # insensitive, so "A" and "a" are the same column there
+        columns: dict[str, str] = {}
         for column in self.schema:
             self._validate_column(column)
             alias_name = column.get("alias")
             column_name = self._resolve_name(column)
+            folded = column_name.casefold()
 
-            if column_name in columns:
-                msg = f"Duplicate column name: {column['name']}"
-                if alias_name:
-                    msg += f" alias as {alias_name}"
+            if folded in columns:
+                existing = columns[folded]
+                if existing == column_name:
+                    msg = f"Duplicate column name: {column['name']}"
+                    if alias_name:
+                        msg += f" alias as {alias_name}"
+                else:
+                    msg = (
+                        f"Duplicate column name: {existing!r} and {column_name!r} "
+                        "differ only in case, and SQL Server treats them as the "
+                        "same column"
+                    )
                 raise ValueError(msg)
 
-            columns[column_name] = 1
+            columns[folded] = column_name
 
     @staticmethod
     def _resolve_name(column: dict) -> str:
@@ -302,24 +314,41 @@ class AssetSchema:
             if column.get("identity", False) is True and not include_identity:
                 continue
 
-            column_name = self._resolve_name(column)
-            column_type = self._resolve_type(column)
+            column_name = quote_identifier(self._resolve_name(column), "column")
+            column_type = self._checked_type(column)
             if column_type in self._recastable_columns:
-                result.append(f"""
-                            (
-                                CAST(
-                                    {self._resolve_name(column)}
-                                    AS {column_type}
-                                )
-                            ) AS {self._resolve_name(column)}
-                            """)
-            
+                result.append(f"CAST({column_name} AS {column_type}) AS {column_name}")
             elif column_type in self.geo_columns:
-                srid = column.get('srid', 4326)
-                result.append(f"{column_type}::STGeomFromWKB({column_name}, {srid}) AS {column_name}")
+                srid = self._checked_int(column.get("srid", 4326), "srid")
+                result.append(
+                    f"{column_type}::STGeomFromWKB({column_name}, {srid}) AS {column_name}"
+                )
             else:
-                result.append(f"{column_name} AS {column_name}") 
+                result.append(f"{column_name} AS {column_name}")
         return result
+
+    def _checked_type(self, column: dict) -> str:
+        """The column's SQL type, from the allowlist only."""
+        column_type = self._resolve_type(column)
+        if column_type not in self.allowed_types:
+            raise ValueError(f"Invalid data type: {column_type}")
+        return column_type
+
+    @classmethod
+    def _checked_int(cls, value, key: str) -> int:
+        """``value`` as an int, for the numbers put into type declarations."""
+        if not cls._is_int(value):
+            raise ValueError(f"Invalid {key} {value!r}: must be an int")
+        return int(value)
+
+    @classmethod
+    def _checked_length(cls, value) -> str:
+        if isinstance(value, str) and value.upper() == "MAX":
+            return "MAX"
+        length = cls._checked_int(value, "length")
+        if length <= 0:
+            raise ValueError(f"Invalid length {value!r}: must be greater than 0")
+        return str(length)
 
     def get_sql_columns_as_dict(self, staging: bool | None = None) -> list[dict[str, str]]:
         if staging is None:
@@ -329,19 +358,19 @@ class AssetSchema:
         for column in self.schema:
             column_name = self._resolve_name(column)
             data = column
-            data_type = self._resolve_type(data)
+            data_type = self._checked_type(data)
 
             # for staging override typing
             if staging and data_type in self._stage_as_binary:
                 data_type = "VARBINARY"
 
             if data_type in (self.text_column_types + self.binary_column_types):
-                length = data.get("length", "MAX")
+                length = self._checked_length(data.get("length", "MAX"))
                 to_add_type = f"{data_type}({length})"
 
             elif data_type in self.decimal_column_types:
-                precision = data.get("precision", 18)
-                scale = data.get("scale", 0)
+                precision = self._checked_int(data.get("precision", 18), "precision")
+                scale = self._checked_int(data.get("scale", 0), "scale")
                 to_add_type = f"{data_type}({precision}, {scale})"
 
             else:
@@ -358,9 +387,10 @@ class AssetSchema:
         return columns
 
     def get_sql_columns(self, staging: bool | None = None) -> list[str]:
+        """Column definitions for ``CREATE TABLE``, e.g. ``[my col] NVARCHAR(20)``."""
         cols = self.get_sql_columns_as_dict(staging=staging)
 
-        return [f""""{_['name']}" {_['type']}""" for _ in cols]
+        return [f"{quote_identifier(_['name'], 'column')} {_['type']}" for _ in cols]
 
     def get_rename_dict(self) -> dict[str, str]:
         return {column["name"]: self._resolve_name(column) for column in self.schema}
@@ -369,7 +399,9 @@ class AssetSchema:
     def get_asset_schema_from_db(
         connection: Connection, schema: str, table: str, exclude_columns: list[str] | None = None
     ) -> "AssetSchema | None":
-        exclude_columns = exclude_columns or []
+        validate_identifier(schema, "schema")
+        validate_identifier(table, "table")
+        excluded = {_.casefold() for _ in (exclude_columns or [])}
         sql_logic = """
         SELECT 
             column_name,
@@ -379,12 +411,11 @@ class AssetSchema:
             numeric_scale
         FROM 
             INFORMATION_SCHEMA.columns
-        WHERE table_schema = :schema and TABLE_NAME = :table
+        WHERE table_schema = ? and TABLE_NAME = ?
+        ORDER BY ordinal_position
         """
 
-        cursor = connection.execute(
-            text(sql_logic), {"schema": schema, "table": table}
-        )
+        cursor = execute_sql(connection, sql_logic, (schema, table))
         result = cursor.fetchall()
         if len(result) == 0:
             return None
@@ -394,7 +425,7 @@ class AssetSchema:
         for column in result:
             column_name, data_type, str_length, precision, scale = column
 
-            if column_name in exclude_columns:
+            if column_name.casefold() in excluded:
                 continue
 
             data_type = data_type.upper()
@@ -424,6 +455,12 @@ class AssetSchema:
             return None
 
         return AssetSchema(result_schema)
+
+    def exclude_from_hash(self, name: str) -> None:
+        """Set ``hash: False`` on the column named ``name``, compared ignoring case."""
+        for column in self.schema:
+            if self._resolve_name(column).casefold() == name.casefold():
+                column["hash"] = False
 
     def add_column(self, column: dict):
         # validate before changing self.schema, so a rejected column is not kept

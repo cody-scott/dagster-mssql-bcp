@@ -5,12 +5,17 @@ bracket-quoted the way T-SQL ``QUOTENAME`` does it: wrapped in ``[`` and ``]``
 with any ``]`` inside the name doubled. Any other legal SQL Server name is
 accepted, including names with spaces, quotes, semicolons and non-ASCII
 characters.
+
+Values are passed as bound parameters wherever the driver allows it. Where it
+does not (connectorx, the text given to ``EXEC``), ``render_literal`` writes
+them as escaped literals.
 """
 
 from __future__ import annotations
 
 import unicodedata
 import uuid as _uuid
+from datetime import datetime
 
 # SQL Server identifiers are ``sysname``, i.e. ``nvarchar(128)``.
 MAX_IDENTIFIER_LENGTH = 128
@@ -102,3 +107,52 @@ def validate_uuid(value: str | _uuid.UUID) -> str:
         return str(_uuid.UUID(value))
     except ValueError:
         raise ValueError(f"Invalid uuid {value!r}: not a valid UUID") from None
+
+
+def quote_string_literal(value: str) -> str:
+    """Return ``value`` as a T-SQL ``N'...'`` literal with ``'`` doubled.
+
+    Only for statements that cannot take bound parameters (connectorx, or
+    the text passed to ``EXEC``). Everywhere else, bind the value instead.
+    """
+    if not isinstance(value, str):
+        raise TypeError(f"Expected a string, got {type(value).__name__}")
+    if "\x00" in value:
+        raise ValueError(f"Invalid string literal {value!r}: contains a NUL character")
+    return "N'" + value.replace("'", "''") + "'"
+
+
+def render_literal(value: str | datetime) -> str:
+    """Render a partition value as a T-SQL literal.
+
+    Strings become ``N'...'`` with ``'`` doubled. ``datetime`` objects become
+    ``CAST('YYYY-MM-DDTHH:MM:SS[.ffffff]' AS DATETIME2)``: the ISO 8601 text
+    reads the same way whatever the session's language or ``DATEFORMAT``,
+    and the ``CAST`` makes the comparison a datetime one, as a bound
+    ``datetime`` parameter does, even when the column holds text. The time
+    zone is dropped, keeping the wall-clock time, as bound ``datetime``
+    parameters do. Any other type raises ``TypeError``.
+    """
+    if isinstance(value, datetime):
+        return "CAST('" + _format_datetime(value) + "' AS DATETIME2)"
+    if isinstance(value, str):
+        return quote_string_literal(value)
+    raise TypeError(
+        f"Cannot render {type(value).__name__} as a SQL literal: "
+        "only str and datetime are supported"
+    )
+
+
+def naive_datetime(value: datetime) -> datetime:
+    """Drop the time zone of ``value``, keeping its wall-clock time.
+
+    Partition time windows are compared to the stored values as wall-clock
+    times, the way the old string-formatted SQL did.
+    """
+    return value.replace(tzinfo=None)
+
+
+def _format_datetime(value: datetime) -> str:
+    value = naive_datetime(value)
+    fmt = "%Y-%m-%dT%H:%M:%S.%f" if value.microsecond else "%Y-%m-%dT%H:%M:%S"
+    return value.strftime(fmt)
