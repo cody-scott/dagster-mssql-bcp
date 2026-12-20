@@ -124,6 +124,14 @@ class TestRunBcp:
         assert output.splitlines() == ["arg:'a'", "arg:'b'"]
         assert log.lines == ["arg:'a'", "arg:'b'"]
 
+    def test_cwd(self, tmp_path):
+        script = tmp_path / "cwd.py"
+        script.write_text("import os\nprint(os.getcwd())\n", encoding="utf-8")
+        run_dir = tmp_path / "run"
+        run_dir.mkdir()
+        output, _ = run_bcp([sys.executable, str(script)], ListLog(), cwd=run_dir)
+        assert Path(output.strip()).resolve() == run_dir.resolve()
+
     def test_no_shell(self, fake_bcp, tmp_path, monkeypatch):
         monkeypatch.chdir(tmp_path)
         hostile = "$(touch pwned) `touch pwned2`; touch pwned3 | x & y > z"
@@ -172,9 +180,12 @@ class TestBcpCommands:
         engine = make_engine(password=HOSTILE_PASSWORD, bcp_path="/x/bcp")
         self.calls: list[list[str]] = []
 
-        def fake_run(argv):
+        def fake_run(argv, cwd):
             self.calls.append(argv)
+            self.cwds.append(cwd)
             return "", 0
+
+        self.cwds: list = []
 
         monkeypatch.setattr(engine, "_run_bcp", fake_run)
         monkeypatch.setattr(engine, "_replace_format_file_column_names", lambda _: None)
@@ -183,6 +194,7 @@ class TestBcpCommands:
     def test_format_file(self, engine, tmp_path):
         engine._generate_format_file("a]b", "t$(touch x)", tmp_path / "f.fmt")
         [argv] = self.calls
+        assert self.cwds == [tmp_path]
         assert argv[:4] == ["/x/bcp", "[a]]b].[t$(touch x)]", "format", "nul"]
         assert argv[argv.index("-f") + 1] == str(tmp_path / "f.fmt")
         assert argv[argv.index("-P") + 1] == HOSTILE_PASSWORD
@@ -192,6 +204,7 @@ class TestBcpCommands:
             "s", "t", tmp_path / "d.csv", tmp_path / "f.fmt", tmp_path / "e.err"
         )
         [argv] = self.calls
+        assert self.cwds == [tmp_path]
         assert argv[:4] == ["/x/bcp", "[s].[t]", "in", str(tmp_path / "d.csv")]
         assert argv[argv.index("-e") + 1] == str(tmp_path / "e.err")
         assert argv[argv.index("-t") + 1] == "\t"
@@ -204,7 +217,7 @@ class TestBcpFailures:
         return make_engine(password=HOSTILE_PASSWORD)
 
     def fail_with(self, engine, monkeypatch, output, code):
-        monkeypatch.setattr(engine, "_run_bcp", lambda argv: (output, code))
+        monkeypatch.setattr(engine, "_run_bcp", lambda argv, cwd: (output, code))
 
     def test_format_file_failure(self, engine, monkeypatch, tmp_path):
         self.fail_with(engine, monkeypatch, "SQLState = 28000, Error = login failed\n", 1)
@@ -262,9 +275,11 @@ def test_command_logged_redacted(caplog, monkeypatch):
 
     engine = make_engine(password=HOSTILE_PASSWORD)
     ran = []
-    monkeypatch.setattr(bcp_core, "run_bcp", lambda argv, log: ran.append(argv) or ("", 0))
+    monkeypatch.setattr(
+        bcp_core, "run_bcp", lambda argv, log, cwd: ran.append(argv) or ("", 0)
+    )
     with caplog.at_level(logging.DEBUG):
-        engine._run_bcp(["bcp", *engine._parse_bcp_args({"-r": "\n"})])
+        engine._run_bcp(["bcp", *engine._parse_bcp_args({"-r": "\n"})], Path("."))
     [argv] = ran
     assert HOSTILE_PASSWORD in argv
     assert HOSTILE_PASSWORD not in caplog.text

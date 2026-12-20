@@ -939,15 +939,16 @@ class BCPCore:
     def _bcp_table_argument(self, schema: str, table: str) -> str:
         return quote_qualified((schema, "schema"), (table, "table"))
 
-    def _run_bcp(self, argv: list[str]) -> tuple[str, int]:
-        """Run bcp from ``argv`` with no shell.
+    def _run_bcp(self, argv: list[str], cwd: Path) -> tuple[str, int]:
+        """Run bcp from ``argv`` with no shell, in the directory ``cwd``.
 
-        The command line is logged at debug level with the password
-        replaced by ``*****``.
+        ``cwd`` is the load's temporary directory, so files bcp writes there
+        (``nul`` on Linux) are removed with it. The command line is logged at
+        debug level with the password replaced by ``*****``.
         """
         logger = get_dagster_logger()
         logger.debug(f"Running command: {redact_argv(argv)}")
-        return run_bcp(argv, logger)
+        return run_bcp(argv, logger, cwd=cwd)
 
     @staticmethod
     def _bcp_output_errors(output: str) -> str:
@@ -982,7 +983,7 @@ class BCPCore:
             "nul",
             *self._parse_bcp_args(bcp_args),
         ]
-        output, exit_code = self._run_bcp(argv)
+        output, exit_code = self._run_bcp(argv, format_file_path.parent)
         if exit_code != 0:
             message = (
                 f"bcp format file generation failed with exit code {exit_code}: "
@@ -1069,7 +1070,7 @@ class BCPCore:
             str(csv_file_path),
             *self._parse_bcp_args(bcp_args),
         ]
-        output, exit_code = self._run_bcp(argv)
+        output, exit_code = self._run_bcp(argv, format_file_path.parent)
         if exit_code == 0 and "Error" not in output:
             return
 

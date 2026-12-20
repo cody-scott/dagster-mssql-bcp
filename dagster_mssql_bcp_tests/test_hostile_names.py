@@ -368,6 +368,8 @@ def test_command_substitution_in_table_name(framework, tmp_path, monkeypatch):
     assert result["row_count"] == 2
     assert read_rows("dbo", table, ["a"]) == [(1,), (2,)]
     assert not any(tmp_path.glob("pwned*"))
+    # bcp runs in the load's temporary directory, not the caller's
+    assert list(tmp_path.iterdir()) == []
     drop_table("dbo", table)
 
 

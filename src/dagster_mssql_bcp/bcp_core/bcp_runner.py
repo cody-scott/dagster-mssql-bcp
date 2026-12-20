@@ -8,14 +8,19 @@ from __future__ import annotations
 
 import shlex
 from logging import Logger
+from pathlib import Path
 from subprocess import PIPE, STDOUT, Popen
 
 REDACTED = "*****"
 
 
-def run_bcp(argv: list[str], log: Logger) -> tuple[str, int]:
+def run_bcp(
+    argv: list[str], log: Logger, cwd: str | Path | None = None
+) -> tuple[str, int]:
     """Run ``argv`` and return its combined stdout and stderr, and exit code.
 
+    ``cwd`` is the directory bcp runs in. On Linux, ``bcp ... format nul``
+    writes an empty file named ``nul`` there, so pass a temporary directory.
     Each output line is sent to ``log.debug`` as it is written. If the caller
     is interrupted (for example the run is cancelled), the process is
     terminated rather than left running.
@@ -23,6 +28,7 @@ def run_bcp(argv: list[str], log: Logger) -> tuple[str, int]:
     process = Popen(
         argv,
         shell=False,
+        cwd=cwd,
         stdout=PIPE,
         stderr=STDOUT,
         text=True,
