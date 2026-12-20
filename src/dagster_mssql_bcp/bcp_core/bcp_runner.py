@@ -7,7 +7,7 @@ as one literal argument, so nothing in it is interpreted by a shell.
 from __future__ import annotations
 
 import shlex
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from logging import Logger
 from pathlib import Path
 from subprocess import PIPE, STDOUT, Popen, TimeoutExpired
@@ -94,6 +94,29 @@ def redact_text(text: str, secrets: Iterable[str]) -> str:
     return text
 
 
+def _password_slots(argv: list[str]) -> Iterator[tuple[int, str, str]]:
+    """Yield ``(index, prefix, password)`` for each password in ``argv``.
+
+    bcp takes the password as the item after ``-P``, or attached to the flag
+    (``-Psecret``). ``prefix`` is what precedes the password within
+    ``argv[index]``: empty for the first form, ``-P`` for the second.
+    """
+    hide_next = False
+    for index, arg in enumerate(argv):
+        if hide_next:
+            yield index, "", arg
+            hide_next = False
+        elif arg == "-P":
+            hide_next = True
+        elif arg.startswith("-P"):
+            yield index, "-P", arg[2:]
+
+
+def argv_passwords(argv: list[str]) -> list[str]:
+    """The passwords ``argv`` passes to bcp through ``-P``, in order."""
+    return [password for _, _, password in _password_slots(argv)]
+
+
 def redact_argv(argv: list[str], secrets: Iterable[str] = ()) -> str:
     """Return ``argv`` as one readable command line with the password hidden.
 
@@ -103,18 +126,7 @@ def redact_argv(argv: list[str], secrets: Iterable[str] = ()) -> str:
     another item (a username of ``-P``, say) is mistaken for the flag. For
     display only: never run the result.
     """
-    argv = [redact_text(arg, secrets) for arg in argv]
-    redacted = []
-    hide_next = False
-    for arg in argv:
-        if hide_next:
-            redacted.append(REDACTED)
-            hide_next = False
-        elif arg == "-P":
-            redacted.append(arg)
-            hide_next = True
-        elif arg.startswith("-P"):
-            redacted.append(f"-P{REDACTED}")
-        else:
-            redacted.append(arg)
+    redacted = [redact_text(arg, secrets) for arg in argv]
+    for index, prefix, _ in _password_slots(redacted):
+        redacted[index] = f"{prefix}{REDACTED}"
     return shlex.join(redacted)

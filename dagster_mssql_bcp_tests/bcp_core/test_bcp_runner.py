@@ -9,13 +9,20 @@ from pathlib import Path
 import pytest
 
 from dagster_mssql_bcp.bcp_core import BCPConnectionConfig
-from dagster_mssql_bcp.bcp_core.bcp_runner import redact_argv, redact_text, run_bcp
+from dagster_mssql_bcp.bcp_core.bcp_runner import (
+    argv_passwords,
+    redact_argv,
+    redact_text,
+    run_bcp,
+)
 from dagster_mssql_bcp.bcp_polars import PolarsBCP
 
 HOSTILE_PASSWORD = "p$w d\"x;y$(touch x)"
 
 
-def make_engine(**overrides) -> PolarsBCP:
+def make_offline_engine(**overrides) -> PolarsBCP:
+    """An engine on fixed fake settings, for tests that never reach a
+    database."""
     settings = {
         "host": "localhost",
         "port": "1433",
@@ -30,7 +37,7 @@ def make_engine(**overrides) -> PolarsBCP:
 
 class TestParseBcpArgs:
     def test_order(self):
-        argv = make_engine()._parse_bcp_args({"-c": "", "-f": "x.fmt"})
+        argv = make_offline_engine()._parse_bcp_args({"-c": "", "-f": "x.fmt"})
         assert argv == [
             "-U", "u",
             "-P", "pw",
@@ -41,16 +48,16 @@ class TestParseBcpArgs:
         ]
 
     def test_no_login_without_username_and_password(self):
-        argv = make_engine(username=None, password=None)._parse_bcp_args({})
+        argv = make_offline_engine(username=None, password=None)._parse_bcp_args({})
         assert argv == ["-d", "stage", "-S", "localhost,1433"]
 
     def test_bcp_arguments_last(self):
-        engine = make_engine(bcp_arguments={"-u": "", "-b": 20})
+        engine = make_offline_engine(bcp_arguments={"-u": "", "-b": 20})
         argv = engine._parse_bcp_args({"-c": ""})
         assert argv[-4:] == ["-c", "-u", "-b", "20"]
 
     def test_bcp_arguments_override_in_place(self):
-        engine = make_engine(bcp_arguments={"-b": "20", "-d": "other", "-P": "x"})
+        engine = make_offline_engine(bcp_arguments={"-b": "20", "-d": "other", "-P": "x"})
         argv = engine._parse_bcp_args({"-b": "5000", "-c": ""})
         assert argv == [
             "-U", "u",
@@ -63,15 +70,15 @@ class TestParseBcpArgs:
 
     def test_empty_login_values_are_kept(self):
         # a bare -P would make bcp read -d as the password
-        argv = make_engine(username="", password="")._parse_bcp_args({})
+        argv = make_offline_engine(username="", password="")._parse_bcp_args({})
         assert argv == ["-U", "", "-P", "", "-d", "stage", "-S", "localhost,1433"]
 
     def test_empty_login_value_from_bcp_arguments_is_kept(self):
-        argv = make_engine(bcp_arguments={"-P": ""})._parse_bcp_args({"-c": ""})
+        argv = make_offline_engine(bcp_arguments={"-P": ""})._parse_bcp_args({"-c": ""})
         assert argv[argv.index("-P") + 1] == ""
 
     def test_values_are_literal(self):
-        engine = make_engine(
+        engine = make_offline_engine(
             password=HOSTILE_PASSWORD, staging_database="stage; touch /tmp/pwned"
         )
         argv = engine._parse_bcp_args({"-t": "\t", "-r": "\n", "-f": "a b/c.fmt"})
@@ -115,6 +122,18 @@ class TestRedactArgv:
         assert redact_argv(["bcp", "[s].[t]", "in", "a b.csv", "-T"]) == (
             "bcp '[s].[t]' in 'a b.csv' -T"
         )
+
+
+class TestArgvPasswords:
+    def test_after_flag_and_attached(self):
+        assert argv_passwords(["bcp", "-P", "a", "-d", "db", "-Pb"]) == ["a", "b"]
+
+    def test_item_after_dash_p_is_never_a_flag(self):
+        # the item after -P is its value, even when it is "-P" itself
+        assert argv_passwords(["-P", "-P", "x"]) == ["-P"]
+
+    def test_trailing_flag_and_none(self):
+        assert argv_passwords(["bcp", "-T", "-P"]) == []
 
 
 class TestRedactText:
@@ -262,13 +281,13 @@ class TestStop:
 
 class TestBcpSecrets:
     def test_configured_password(self):
-        assert make_engine(password="pw")._bcp_secrets() == ["pw"]
+        assert make_offline_engine(password="pw")._bcp_secrets() == ["pw"]
 
     def test_no_password(self):
-        assert make_engine(password=None)._bcp_secrets() == []
+        assert make_offline_engine(password=None)._bcp_secrets() == []
 
     def test_bcp_arguments_passwords(self):
-        engine = make_engine(bcp_arguments={"-P": "other", "-Pattached": ""})
+        engine = make_offline_engine(bcp_arguments={"-P": "other", "-Pattached": ""})
         assert engine._bcp_secrets() == ["pw", "other", "attached"]
 
 
@@ -277,7 +296,7 @@ class TestBcpCommands:
 
     @pytest.fixture
     def engine(self, monkeypatch):
-        engine = make_engine(password=HOSTILE_PASSWORD, bcp_path="/x/bcp")
+        engine = make_offline_engine(password=HOSTILE_PASSWORD, bcp_path="/x/bcp")
         self.calls: list[list[str]] = []
 
         def fake_run(argv, cwd):
@@ -315,7 +334,7 @@ class TestBcpCommands:
 class TestBcpFailures:
     @pytest.fixture
     def engine(self):
-        return make_engine(password=HOSTILE_PASSWORD)
+        return make_offline_engine(password=HOSTILE_PASSWORD)
 
     def fail_with(self, engine, monkeypatch, output, code):
         monkeypatch.setattr(engine, "_run_bcp", lambda argv, cwd: (output, code))
@@ -389,7 +408,7 @@ class TestBcpFailures:
         assert "login failed for *****" in str(error.value)
 
     def test_password_hidden_when_username_is_dash_p(self, monkeypatch, tmp_path):
-        engine = make_engine(username="-P", password=HOSTILE_PASSWORD)
+        engine = make_offline_engine(username="-P", password=HOSTILE_PASSWORD)
         self.fail_with(engine, monkeypatch, "Error = x\n", 1)
         with pytest.raises(RuntimeError) as error:
             engine._generate_format_file("s", "t", tmp_path / "f.fmt")
@@ -408,7 +427,7 @@ class TestBcpFailures:
 def test_command_logged_redacted(caplog, monkeypatch):
     from dagster_mssql_bcp.bcp_core import bcp_core
 
-    engine = make_engine(password=HOSTILE_PASSWORD)
+    engine = make_offline_engine(password=HOSTILE_PASSWORD)
     ran = []
     monkeypatch.setattr(
         bcp_core,
