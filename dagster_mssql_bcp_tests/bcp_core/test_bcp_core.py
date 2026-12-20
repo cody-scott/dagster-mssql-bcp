@@ -5,8 +5,10 @@ import re
 
 import pytest
 
-from dagster_mssql_bcp.bcp_core import AssetSchema, BCPConnectionConfig
+from dagster_mssql_bcp.bcp_core import AssetSchema
 from dagster_mssql_bcp.bcp_polars import PolarsBCP
+
+from .offline import make_offline_engine
 
 HOSTILE = "x'; DROP TABLE dbo.canary; --"
 
@@ -41,14 +43,9 @@ def squash(sql: str) -> str:
 
 @pytest.fixture
 def config():
-    return BCPConnectionConfig(
-        host="localhost",
-        port="1433",
-        database="target db",
-        staging_database="stg]db",
-        username="u",
-        password="p",
-    )
+    return make_offline_engine(
+        database="target db", staging_database="stg]db", password="p"
+    ).config
 
 
 @pytest.fixture
@@ -437,7 +434,9 @@ class TestBcpErrorReport:
         error_file = tmp_path / "error.txt"
         if error_text is not None:
             error_file.write_bytes(error_text.encode("utf-8"))
-        monkeypatch.setattr(engine, "_run_bcp", lambda *a, **k: ("Error", 1))
+        from dagster_mssql_bcp.bcp_core import bcp_core
+
+        monkeypatch.setattr(bcp_core, "run_bcp", lambda *a, **k: ("Error", 1))
         with pytest.raises(RuntimeError, match="exit code 1") as error:
             engine._insert_with_bcp(
                 "s", "t", csv_file, tmp_path / "format.fmt", error_file
