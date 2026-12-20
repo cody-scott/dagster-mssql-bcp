@@ -414,6 +414,16 @@ class TestBcpFailures:
             engine._generate_format_file("s", "t", tmp_path / "f.fmt")
         assert HOSTILE_PASSWORD not in str(error.value)
 
+    def test_short_password_keeps_exit_code(self, monkeypatch, tmp_path):
+        engine = make_offline_engine(password="1")
+        self.fail_with(engine, monkeypatch, "Error = login failed for 1\n", 1)
+        with pytest.raises(RuntimeError) as error:
+            engine._generate_format_file("s", "t", tmp_path / "f.fmt")
+        message = str(error.value)
+        assert message.startswith("bcp format file generation failed with exit code 1: ")
+        assert "-P '*****'" in message
+        assert "login failed for *****" in message
+
     def test_column_number_out_of_range(self, engine, monkeypatch, tmp_path):
         self.fail_with(engine, monkeypatch, "", 1)
         csv_file = tmp_path / "d.csv"

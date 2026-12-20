@@ -121,8 +121,15 @@ from pydantic import PrivateAttr
 class PandasIOWithSomeOtherAuth(PandasBCPIOManager):
     def setup_for_execution(self):
         result = my_auth_function()
+        # -G (Microsoft Entra ID) is a flag with no value. bcp has no option
+        # for an access token, so pass the Entra credentials with -U and -P.
+        # Values are passed to bcp literally, and only the -P value is
+        # replaced by ***** in logs and errors, so never put a secret in
+        # another argument.
         self.bcp_arguments = {
-            '-G': result.token
+            '-G': '',
+            '-U': result.client_id,
+            '-P': result.client_secret,
         }
         self.query_params = {
             'token': result.token

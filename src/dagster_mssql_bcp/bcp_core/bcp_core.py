@@ -1126,13 +1126,19 @@ class BCPCore:
 
         The message holds the exit code and the redacted command, then
         ``detail`` (from the error file), or bcp's own ``Error`` lines when
-        there is no detail. Every password is replaced by ``*****``.
+        there is no detail. Every password in the command and the detail is
+        replaced by ``*****``.
         """
-        message = f"{action} failed with exit code {exit_code}: {redact_argv(argv)}"
-        detail = detail or self._bcp_output_errors(output)
+        # only bcp's command and output are redacted, never the whole message:
+        # a short password (such as "1") would otherwise hide the exit code
+        secrets = self._bcp_secrets()
+        message = (
+            f"{action} failed with exit code {exit_code}: "
+            f"{redact_argv(argv, secrets)}"
+        )
+        detail = redact_text(detail or self._bcp_output_errors(output), secrets)
         if detail:
             message = f"{message}\n{detail}"
-        message = redact_text(message, self._bcp_secrets())
         get_dagster_logger().error(message)
         raise RuntimeError(message)
 
