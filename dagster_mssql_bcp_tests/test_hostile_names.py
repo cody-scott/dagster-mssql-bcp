@@ -6,7 +6,10 @@ name that escaped its quoting and ran as SQL would be caught.
 """
 
 import os
+import shutil
+import tempfile
 from contextlib import contextmanager
+from pathlib import Path
 
 import pandas as pd
 import polars as pl
@@ -123,8 +126,8 @@ def frame_rows(frame, columns: list[str]) -> list[tuple]:
     return [tuple(str(v) for v in row) for row in frame[columns].itertuples(index=False)]
 
 
-def make_engine(framework: str):
-    config = BCPConnectionConfig(**settings())
+def make_engine(framework: str, **overrides):
+    config = BCPConnectionConfig(**(settings() | overrides))
     return PolarsBCP(config=config) if framework == "polars" else PandasBCP(config=config)
 
 
@@ -316,3 +319,140 @@ def test_partition_keys_only_match_themselves(framework, kind):
     assert frame_rows(frame, ["v", "part key"]) == [("3", "a_b")]
 
     drop_table("dbo", table)
+
+
+# region bcp runs without a shell
+
+LOGIN = "bcp_shell_test_login"
+
+
+def hostile_password(canary: Path) -> str:
+    """A password that meets the default policy and holds every shell
+    metacharacter that matters, with a command substitution that would create
+    ``canary``.
+
+    ``canary`` must be absolute: bcp runs in the load's temporary directory,
+    which is deleted afterwards, so a relative path would hide a shell.
+    """
+    return f'Pa$$ w0rd "q";$(touch {canary})`id`'
+
+
+@pytest.fixture
+def hostile_password_login(tmp_path):
+    """A SQL login whose password holds ``$``, a space, quotes and a command
+    substitution that would create ``tmp_path / "pwned"``, mapped to a
+    db_owner user in the test database.
+
+    The login is left in place afterwards: the library's pooled connections
+    keep it in use, so it cannot be dropped. Each run resets its password.
+    """
+    from dagster_mssql_bcp.bcp_core import quote_identifier, quote_string_literal
+
+    login = quote_identifier(LOGIN)
+    name = quote_string_literal(LOGIN)
+    login_password = hostile_password(tmp_path / "pwned")
+    password = quote_string_literal(login_password)
+    with connect() as conn:
+        conn.exec_driver_sql(
+            f"IF SUSER_ID({name}) IS NULL "
+            f"CREATE LOGIN {login} WITH PASSWORD = {password} "
+            f"ELSE ALTER LOGIN {login} WITH PASSWORD = {password}"
+        )
+        conn.exec_driver_sql(
+            f"IF USER_ID({name}) IS NULL CREATE USER {login} FOR LOGIN {login}"
+        )
+        conn.exec_driver_sql(f"ALTER ROLE db_owner ADD MEMBER {login}")
+    return {"username": LOGIN, "password": login_password}
+
+
+@pytest.fixture
+def canary_dir():
+    """A short absolute directory for the files a shell would create.
+
+    Absolute, because bcp runs in the load's temporary directory, which is
+    deleted afterwards: a relative canary would hide a shell. Short, because
+    both canary paths must fit in a 128-character table name.
+    """
+    path = Path(tempfile.mkdtemp(prefix="bcp"))
+    yield path
+    shutil.rmtree(path)
+
+
+@pytest.mark.parametrize("framework", FRAMEWORKS)
+def test_command_substitution_in_table_name(
+    framework, canary_dir, tmp_path, monkeypatch
+):
+    """The table name reaches bcp as one argument: nothing runs, and the rows
+    land in a table with that exact name."""
+    monkeypatch.chdir(tmp_path)
+    table = f"t$(touch {canary_dir / 'a'})`touch {canary_dir / 'b'}`"
+    drop_table("dbo", table)
+    engine = make_engine(framework)
+    result = engine.load_bcp(
+        data=make_frame(framework, {"a": [1, 2]}),
+        schema="dbo",
+        table=table,
+        asset_schema=[{"name": "a", "type": "INT"}],
+    )
+    assert result["row_count"] == 2
+    assert read_rows("dbo", table, ["a"]) == [(1,), (2,)]
+    assert list(canary_dir.iterdir()) == []
+    # bcp runs in the load's temporary directory, not the caller's
+    assert list(tmp_path.iterdir()) == []
+    drop_table("dbo", table)
+
+
+@pytest.mark.parametrize("framework", FRAMEWORKS)
+def test_load_with_hostile_password(
+    framework, hostile_password_login, tmp_path, monkeypatch, caplog
+):
+    """A password with shell characters logs in, and appears in no log."""
+    import logging
+
+    monkeypatch.chdir(tmp_path)
+    table = f"hostile_password_{framework}"
+    drop_table("dbo", table)
+    engine = make_engine(framework, **hostile_password_login)
+    login_password = hostile_password_login["password"]
+
+    with caplog.at_level(logging.DEBUG):
+        result = engine.load_bcp(
+            data=make_frame(framework, {"a": [1]}),
+            schema="dbo",
+            table=table,
+            asset_schema=[{"name": "a", "type": "INT"}],
+        )
+    assert result["row_count"] == 1
+    assert read_rows("dbo", table, ["a"]) == [(1,)]
+    assert not any(tmp_path.glob("pwned*"))
+
+    # the command line was captured, with the password hidden
+    assert "Running command:" in caplog.text
+    assert "-P '*****'" in caplog.text
+    assert login_password not in caplog.text
+    assert "Pa$$" not in caplog.text
+    assert login_password not in str(result)
+    drop_table("dbo", table)
+
+
+def test_bcp_fails_before_error_file(tmp_path):
+    """A login failure stops bcp before it writes the error file; its own
+    error is reported instead of a FileNotFoundError."""
+    password = "wrong $password"
+    engine = make_engine("polars", password=password)
+    csv_file = tmp_path / "data.csv"
+    csv_file.write_text("a\n1\n", encoding="utf-8")
+    error_file = tmp_path / "error.err"
+
+    with pytest.raises(RuntimeError) as error:
+        engine._insert_with_bcp(
+            "dbo", "never_loaded", csv_file, tmp_path / "format.fmt", error_file
+        )
+    message = str(error.value)
+    assert not error_file.exists()
+    assert message.startswith("bcp failed with exit code ")
+    assert "Login failed" in message
+    assert "-P '*****'" in message
+    assert password not in message
+
+# endregion

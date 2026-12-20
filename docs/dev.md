@@ -115,17 +115,36 @@ If you need to connect to something like azure for auth, this is a good place to
 
 ```python
 # example
+import os
+import tempfile
+
 from dagster_mssql_bcp import PandasBCPIOManager
-from pydantic import PrivateAttr
 
 class PandasIOWithSomeOtherAuth(PandasBCPIOManager):
     def setup_for_execution(self):
         result = my_auth_function()
+        # On Linux and macOS, bcp 17.8 and later reads a Microsoft Entra
+        # access token from a file: -G, then -P with the file's path, and no
+        # -U (leave `username` and `password` unset). The token never reaches
+        # the command line, which other users of the machine can see. The
+        # file must be UTF-16LE with no BOM; mkstemp makes it readable by
+        # this user only.
+        fd, token_file = tempfile.mkstemp()
+        with os.fdopen(fd, 'wb') as f:
+            f.write(result.token.encode('utf-16-le'))
+        # Values are passed to bcp literally. The password (here the token
+        # file's path) is replaced by ***** in logs and errors wherever it
+        # appears, but no other value is, so never put a secret in another
+        # argument.
         self.bcp_arguments = {
-            '-G': result.token
+            '-G': '',
+            '-P': token_file,
         }
         self.query_params = {
             'token': result.token
         }
         yield self
+        os.remove(token_file)
 ```
+
+On Windows, bcp cannot read a token file. There, `-G` on its own signs in as the current Windows account, and `-G` with `-U` and `-P` signs in with an Entra password, which is then visible on the command line. See [Authenticate with Microsoft Entra ID in bcp](https://learn.microsoft.com/en-us/sql/tools/bcp/bcp-authentication).

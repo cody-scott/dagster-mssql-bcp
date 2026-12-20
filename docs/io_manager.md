@@ -108,6 +108,17 @@ If your BCP tool is not on your `path`, then you can set the path to the BCP too
 * `bcp_arguments`: Dict[str, str] -> The arguments to pass to the BCP command.
 * `bcp_path`: str -> The path to the BCP tool. If not on the path, you must set this.
 
+`bcp` is run without a shell, so each value in `bcp_arguments` is passed to it literally, exactly as written. Drop any shell quotes you used to put around values, or `bcp` receives the quotes as part of the value:
+
+```python
+bcp_arguments={"-u": "", "-b": "5000"}   # a flag with an empty value is passed on its own
+bcp_arguments={"-t": "\t"}               # was {"-t": '"\t"'}
+```
+
+Your `bcp_arguments` are added after the ones the library sets (`-U`, `-P`, `-d`, `-S`, then the load's own options such as `-c`, `-t` and `-f`), and replace them when they use the same flag. `-U`, `-P`, `-d` and `-S` always take a value, so an empty one is passed to `bcp` as an empty argument, not as a bare flag.
+
+The command line is logged at debug level with the password replaced by `*****`, both after `-P` and anywhere else it appears. The password is also replaced in `bcp`'s logged output and in error messages. See the Security section of the README for why a password on the command line is visible to other users of the machine, and for `-T` and `-G` as alternatives.
+
 
 ### meta column arguments
 
