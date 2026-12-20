@@ -48,6 +48,17 @@ The user running the dagster pipeline must have the necessary permissions to loa
 * `CREATE SCHEMA`
 * `CREATE/ALTER TABLES`
 
+### Security
+
+`bcp` is run directly, without a shell, and every value (table name, password, `bcp_arguments`) reaches it as one literal argument. The command line is logged at debug level with the password replaced by `*****`.
+
+`bcp` only accepts a SQL login's password on its command line (`-P`). While a load runs, other users on the same machine can see the command line in the process list (`ps`, Task Manager), and that includes the password. Where you can, avoid sending a password:
+
+* `-T` uses a trusted connection (Windows or Kerberos authentication): `bcp_arguments={"-T": ""}` with no `username` or `password`.
+* `-G` uses Microsoft Entra ID authentication. See the [bcp documentation](https://learn.microsoft.com/en-us/sql/tools/bcp-utility?view=sql-server-ver16).
+
+If you must use a password, run Dagster on a machine that untrusted users cannot log in to.
+
 ## Basic Usage
 
 ## Polars

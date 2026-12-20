@@ -316,3 +316,113 @@ def test_partition_keys_only_match_themselves(framework, kind):
     assert frame_rows(frame, ["v", "part key"]) == [("3", "a_b")]
 
     drop_table("dbo", table)
+
+
+# region bcp runs without a shell
+
+LOGIN = "bcp_shell_test_login"
+# meets the default password policy; every shell metacharacter that matters
+LOGIN_PASSWORD = 'Pa$$ w0rd "q";$(touch pwned)`id`'
+
+
+@pytest.fixture
+def hostile_password_login():
+    """A SQL login whose password holds ``$``, a space, quotes and a command
+    substitution, mapped to a db_owner user in the test database.
+
+    The login is left in place afterwards: the library's pooled connections
+    keep it in use, so it cannot be dropped. Each run resets its password.
+    """
+    from dagster_mssql_bcp.bcp_core import quote_identifier, quote_string_literal
+
+    login = quote_identifier(LOGIN)
+    name = quote_string_literal(LOGIN)
+    password = quote_string_literal(LOGIN_PASSWORD)
+    with connect() as conn:
+        conn.exec_driver_sql(
+            f"IF SUSER_ID({name}) IS NULL "
+            f"CREATE LOGIN {login} WITH PASSWORD = {password} "
+            f"ELSE ALTER LOGIN {login} WITH PASSWORD = {password}"
+        )
+        conn.exec_driver_sql(
+            f"IF USER_ID({name}) IS NULL CREATE USER {login} FOR LOGIN {login}"
+        )
+        conn.exec_driver_sql(f"ALTER ROLE db_owner ADD MEMBER {login}")
+    return settings() | {"username": LOGIN, "password": LOGIN_PASSWORD}
+
+
+@pytest.mark.parametrize("framework", FRAMEWORKS)
+def test_command_substitution_in_table_name(framework, tmp_path, monkeypatch):
+    """The table name reaches bcp as one argument: nothing runs, and the rows
+    land in a table with that exact name."""
+    monkeypatch.chdir(tmp_path)
+    table = "t$(touch pwned)`touch pwned2`"
+    drop_table("dbo", table)
+    engine = make_engine(framework)
+    result = engine.load_bcp(
+        data=make_frame(framework, {"a": [1, 2]}),
+        schema="dbo",
+        table=table,
+        asset_schema=[{"name": "a", "type": "INT"}],
+    )
+    assert result["row_count"] == 2
+    assert read_rows("dbo", table, ["a"]) == [(1,), (2,)]
+    assert not any(tmp_path.glob("pwned*"))
+    drop_table("dbo", table)
+
+
+@pytest.mark.parametrize("framework", FRAMEWORKS)
+def test_load_with_hostile_password(
+    framework, hostile_password_login, tmp_path, monkeypatch, caplog
+):
+    """A password with shell characters logs in, and appears in no log."""
+    import logging
+
+    monkeypatch.chdir(tmp_path)
+    table = f"hostile_password_{framework}"
+    drop_table("dbo", table)
+    config = BCPConnectionConfig(**hostile_password_login)
+    engine = PolarsBCP(config=config) if framework == "polars" else PandasBCP(config=config)
+
+    with caplog.at_level(logging.DEBUG):
+        result = engine.load_bcp(
+            data=make_frame(framework, {"a": [1]}),
+            schema="dbo",
+            table=table,
+            asset_schema=[{"name": "a", "type": "INT"}],
+        )
+    assert result["row_count"] == 1
+    assert read_rows("dbo", table, ["a"]) == [(1,)]
+    assert not any(tmp_path.glob("pwned*"))
+
+    # the command line was captured, with the password hidden
+    assert "Running command:" in caplog.text
+    assert "-P '*****'" in caplog.text
+    assert LOGIN_PASSWORD not in caplog.text
+    assert "Pa$$" not in caplog.text
+    assert LOGIN_PASSWORD not in str(result)
+    drop_table("dbo", table)
+
+
+def test_bcp_fails_before_error_file(tmp_path):
+    """A login failure stops bcp before it writes the error file; its own
+    error is reported instead of a FileNotFoundError."""
+    password = "wrong $password"
+    config = BCPConnectionConfig(**(settings() | {"password": password}))
+    engine = PolarsBCP(config=config)
+    csv_file = tmp_path / "data.csv"
+    csv_file.write_text("a\n1\n", encoding="utf-8")
+    error_file = tmp_path / "error.err"
+
+    with pytest.raises(RuntimeError) as error:
+        engine._insert_with_bcp(
+            "dbo", "never_loaded", csv_file, tmp_path / "format.fmt", error_file
+        )
+    message = str(error.value)
+    assert not error_file.exists()
+    assert message.startswith("bcp failed with exit code ")
+    assert "Login failed" in message
+    assert "-P '*****'" in message
+    assert password not in message
+
+# endregion

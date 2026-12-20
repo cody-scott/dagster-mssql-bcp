@@ -425,9 +425,8 @@ class TestPandasBCP:
     ):
         io = pandas_io
         logger_mock = MagicMock()
-        logger_mock.error = MagicMock()
-        pandas_mssql_bcp.get_dagster_logger = logger_mock
-        bcp_core.get_dagster_logger = logger_mock
+        monkeypatch.setattr(pandas_mssql_bcp, "get_dagster_logger", lambda: logger_mock)
+        monkeypatch.setattr(bcp_core, "get_dagster_logger", lambda: logger_mock)
 
         asset_schema_obj = pandas_mssql_bcp.AssetSchema(
             [{"name": f"c_{_}", "type": "BIGINT"} for _ in range(20)]
@@ -463,7 +462,7 @@ class TestPandasBCP:
                 [(schema, table), (schema, staging_table)],
             )
 
-        with pytest.raises(RuntimeError):
+        with pytest.raises(RuntimeError) as error:
             io.load_bcp(
                 data=df,
                 schema=schema,
@@ -471,9 +470,16 @@ class TestPandasBCP:
                 asset_schema=asset_schema_obj,
             )
 
-        assert logger_mock.mock_calls[-1].args == (
-            "BCP error: #@ Row 1, Column 21: String data, right truncation @# - column name: column_that_is_too_long",
+        expected = (
+            "#@ Row 1, Column 21: String data, right truncation @#"
+            " - column name: column_that_is_too_long"
         )
+        message = str(error.value)
+        assert message.startswith("bcp failed with exit code 1: ")
+        assert message.endswith(f"\n{expected}")
+        assert "-P '*****'" in message
+        assert f"-P {os.environ['TARGET_DB__PASSWORD']}" not in message
+        logger_mock.error.assert_called_with(message)
 
         with self.connect_mssql() as conn:
             self.cleanup_tables(

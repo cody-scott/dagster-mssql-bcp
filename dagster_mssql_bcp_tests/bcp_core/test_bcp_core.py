@@ -2,8 +2,6 @@
 connection records every statement and its bound parameters."""
 
 import re
-import shlex
-import sys
 
 import pytest
 
@@ -379,26 +377,6 @@ class TestMetaColumnNames:
         assert "SET [ROW_HASH] =" in squash(connection.calls[0][0])
 
 
-def test_parse_bcp_args_quotes_config_values():
-    config = BCPConnectionConfig(
-        host="localhost",
-        port="1433",
-        database="db",
-        staging_database="stage; touch /tmp/pwned",
-        username="u $(id)",
-        password="p'w`d`",
-    )
-    args = PolarsBCP(config=config)._parse_bcp_args({})
-    if sys.platform == "win32":
-        pytest.skip("checks the POSIX shell quoting")
-    assert shlex.split(args) == [
-        "-U", "u $(id)",
-        "-P", "p'w`d`",
-        "-d", "stage; touch /tmp/pwned",
-        "-S", "localhost,1433",
-    ]
-
-
 class TestMetaColumnsNotHashed:
     def test_matched_meta_columns_left_out_of_hash(self, engine):
         schema = AssetSchema(
@@ -422,32 +400,6 @@ class TestMetaColumnsNotHashed:
         )
         engine._add_meta_to_asset_schema(schema, False, False, False)
         assert schema.get_hash_columns() == ["id", "load_uuid"]
-
-
-def test_bcp_command_logged_without_password(config, monkeypatch):
-    from dagster_mssql_bcp.bcp_core import bcp_core
-
-    config.password = "s3cret-pw"
-    engine = PolarsBCP(config=config)
-    logged, run = [], []
-    monkeypatch.setattr(
-        bcp_core.BCPLogger, "info", lambda self, msg, *a, **k: logged.append(msg)
-    )
-
-    def fake_execute(command, output_logging, log, log_shell_command=True):
-        run.append((command, log_shell_command))
-        return ("", 0)
-
-    monkeypatch.setattr(bcp_core, "execute_shell_command", fake_execute)
-    # the real -r value holds a newline, which the logger's own regex
-    # cannot mask across
-    engine._run_bcp("bcp [s].[t] format nul", {"-r": '"\n"', "-f": '"x.fmt"'})
-
-    [(command, log_shell_command)] = run
-    assert "s3cret-pw" in command
-    assert log_shell_command is False
-    assert "s3cret-pw" not in "".join(logged)
-    assert "-P ***" in "".join(logged)
 
 
 class TestBcpErrorReport:
@@ -486,10 +438,11 @@ class TestBcpErrorReport:
         if error_text is not None:
             error_file.write_bytes(error_text.encode("utf-8"))
         monkeypatch.setattr(engine, "_run_bcp", lambda *a, **k: ("Error", 1))
-        with pytest.raises(RuntimeError, match="BCP failure"):
+        with pytest.raises(RuntimeError, match="exit code 1") as error:
             engine._insert_with_bcp(
                 "s", "t", csv_file, tmp_path / "format.fmt", error_file
             )
+        return str(error.value)
 
     def test_non_ascii_column_named(
         self, engine, monkeypatch, tmp_path, cp1252_default, caplog
@@ -497,7 +450,10 @@ class TestBcpErrorReport:
         import logging
 
         with caplog.at_level(logging.ERROR):
-            self.run(engine, monkeypatch, tmp_path, "#@ Row 1, Column 2: \u3041\n")
+            message = self.run(
+                engine, monkeypatch, tmp_path, "#@ Row 1, Column 2: \u3041\n"
+            )
+        assert "column name: \u3041" in message
         assert "column name: \u3041" in caplog.text
 
     def test_missing_error_file(self, engine, monkeypatch, tmp_path):
