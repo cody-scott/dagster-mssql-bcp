@@ -115,9 +115,9 @@ bcp_arguments={"-u": "", "-b": "5000"}   # a flag with an empty value is passed 
 bcp_arguments={"-t": "\t"}               # was {"-t": '"\t"'}
 ```
 
-Your `bcp_arguments` are added after the ones the library sets (`-U`, `-P`, `-d`, `-S`, then the load's own options such as `-c`, `-t` and `-f`), and replace them when they use the same flag.
+Your `bcp_arguments` are added after the ones the library sets (`-U`, `-P`, `-d`, `-S`, then the load's own options such as `-c`, `-t` and `-f`), and replace them when they use the same flag. `-U`, `-P`, `-d` and `-S` always take a value, so an empty one is passed to `bcp` as an empty argument, not as a bare flag.
 
-The command line is logged at debug level with the `-P` value replaced by `*****`. See the Security section of the README for why a password on the command line is visible to other users of the machine, and for `-T` and `-G` as alternatives.
+The command line is logged at debug level with the password replaced by `*****`, both after `-P` and anywhere else it appears. The password is also replaced in `bcp`'s logged output and in error messages. See the Security section of the README for why a password on the command line is visible to other users of the machine, and for `-T` and `-G` as alternatives.
 
 
 ### meta column arguments

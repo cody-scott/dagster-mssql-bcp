@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import re
 from abc import abstractmethod
+from collections.abc import Mapping
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import MappingProxyType
 from typing import Annotated, Any
 from uuid import uuid4
 
@@ -15,7 +17,7 @@ from pydantic import BeforeValidator, model_validator
 from sqlalchemy import Connection
 
 from .asset_schema import AssetSchema
-from .bcp_runner import redact_argv, run_bcp
+from .bcp_runner import redact_argv, redact_text, run_bcp
 from .mssql_connection import connect_mssql, execute_sql
 from .sql_safety import (
     quote_identifier,
@@ -911,7 +913,10 @@ class BCPCore:
         The order is ``-U``, ``-P``, ``-d``, ``-S host,port``, then
         ``additional_args``, then the configured ``bcp_arguments``. A later
         value for the same flag replaces the earlier one in place. A flag with
-        an empty value (such as ``-u`` or ``-c``) becomes a bare flag.
+        an empty value (such as ``-u`` or ``-c``) becomes a bare flag, except
+        the login and connection flags (``-U``, ``-P``, ``-d``, ``-S``): they
+        always take a value, so an empty one is passed as an empty argument
+        rather than letting bcp read the next flag as their value.
 
         No value is quoted: the list is run without a shell, so each value
         reaches bcp exactly as given.
@@ -932,12 +937,50 @@ class BCPCore:
         for flag, value in bcp_args.items():
             argv.append(flag)
             value = "" if value is None else str(value)
-            if value != "":
+            if value != "" or flag in self._BCP_FLAGS_WITH_VALUE:
                 argv.append(value)
         return argv
 
-    def _bcp_table_argument(self, schema: str, table: str) -> str:
-        return quote_qualified((schema, "schema"), (table, "table"))
+    _BCP_FLAGS_WITH_VALUE = frozenset({"-U", "-P", "-d", "-S"})
+
+    # character format, UTF-8, tab-separated fields, newline-terminated rows:
+    # how _save_csv writes the file and the format file describes it
+    _BCP_CHARACTER_FORMAT_ARGS: Mapping[str, str] = MappingProxyType(
+        {"-c": "", "-C": "65001", "-t": "\t", "-r": "\n"}
+    )
+
+    def _bcp_secrets(self) -> list[str]:
+        """Every password that can reach bcp's command line.
+
+        The configured password, a ``-P`` override in ``bcp_arguments``, and
+        a password attached to the flag there (``{"-Psecret": ""}``).
+        """
+        secrets = [self.config.password or ""]
+        for flag, value in self.config.bcp_arguments.items():
+            if flag == "-P":
+                secrets.append("" if value is None else str(value))
+            elif flag.startswith("-P"):
+                secrets.append(flag[2:])
+        return [secret for secret in secrets if secret]
+
+    def _bcp_argv(
+        self,
+        schema: str,
+        table: str,
+        direction: str,
+        data_file: str,
+        options: dict[str, str],
+    ) -> list[str]:
+        """The full bcp command: ``bcp [schema].[table] direction data_file``
+        followed by the login, connection and character format options, then
+        ``options``."""
+        return [
+            self.config.bcp_path,
+            quote_qualified((schema, "schema"), (table, "table")),
+            direction,
+            data_file,
+            *self._parse_bcp_args(self._BCP_CHARACTER_FORMAT_ARGS | options),
+        ]
 
     def _run_bcp(self, argv: list[str], cwd: Path) -> tuple[str, int]:
         """Run bcp from ``argv`` with no shell, in the directory ``cwd``.
@@ -947,8 +990,9 @@ class BCPCore:
         debug level with the password replaced by ``*****``.
         """
         logger = get_dagster_logger()
-        logger.debug(f"Running command: {redact_argv(argv)}")
-        return run_bcp(argv, logger, cwd=cwd)
+        secrets = self._bcp_secrets()
+        logger.debug(f"Running command: {redact_argv(argv, secrets)}")
+        return run_bcp(argv, logger, cwd=cwd, secrets=secrets)
 
     @staticmethod
     def _bcp_output_errors(output: str) -> str:
@@ -969,31 +1013,14 @@ class BCPCore:
         """
 
         get_dagster_logger().debug("Generating BCP format file")
-        bcp_args = {
-            "-c": "",
-            "-C": "65001",
-            "-t": "\t",
-            "-r": "\n",
-            "-f": str(format_file_path),
-        }
-        argv = [
-            self.config.bcp_path,
-            self._bcp_table_argument(schema, table),
-            "format",
-            "nul",
-            *self._parse_bcp_args(bcp_args),
-        ]
+        argv = self._bcp_argv(
+            schema, table, "format", "nul", {"-f": str(format_file_path)}
+        )
         output, exit_code = self._run_bcp(argv, format_file_path.parent)
         if exit_code != 0:
-            message = (
-                f"bcp format file generation failed with exit code {exit_code}: "
-                f"{redact_argv(argv)}"
+            self._raise_bcp_failure(
+                "bcp format file generation", argv, output, exit_code
             )
-            errors = self._bcp_output_errors(output)
-            if errors:
-                message = f"{message}\n{errors}"
-            get_dagster_logger().error(message)
-            raise RuntimeError(message)
 
         self._replace_format_file_column_names(format_file_path)
 
@@ -1052,51 +1079,60 @@ class BCPCore:
             RuntimeError: If BCP fails or returns a non-zero exit code.
         """
         get_dagster_logger().debug("Inserting data with BCP")
-        bcp_args = {
-            "-c": "",
-            "-C": "65001",
-            "-t": "\t",
-            "-r": "\n",
-            "-f": str(format_file_path),
-            "-e": str(error_file_path),
-            "-m1": "",
-            "-F": "2",
-            "-b": "5000",
-        }
-        argv = [
-            self.config.bcp_path,
-            self._bcp_table_argument(schema, bcp_table),
+        argv = self._bcp_argv(
+            schema,
+            bcp_table,
             "in",
             str(csv_file_path),
-            *self._parse_bcp_args(bcp_args),
-        ]
+            {
+                "-f": str(format_file_path),
+                "-e": str(error_file_path),
+                "-m": "1",
+                "-F": "2",
+                "-b": "5000",
+            },
+        )
         output, exit_code = self._run_bcp(argv, format_file_path.parent)
         if exit_code == 0 and "Error" not in output:
             return
 
-        message = self._bcp_error_message(
-            argv, output, exit_code, csv_file_path, error_file_path
+        self._raise_bcp_failure(
+            "bcp",
+            argv,
+            output,
+            exit_code,
+            self._bcp_error_file_detail(csv_file_path, error_file_path),
         )
-        get_dagster_logger().error(message)
-        raise RuntimeError(message)
 
-    def _bcp_error_message(
+    def _raise_bcp_failure(
         self,
+        action: str,
         argv: list[str],
         output: str,
         exit_code: int,
-        csv_file_path: Path,
-        error_file_path: Path,
-    ) -> str:
-        """Describe a failed ``bcp in``.
+        detail: str = "",
+    ):
+        """Log and raise a ``RuntimeError`` for a failed bcp run.
 
-        The message holds the exit code and the redacted command, then the
-        first line of the error file and the failing column's name if bcp
-        wrote one. bcp can fail before it creates the error file (a login
-        failure, for example); then its own error output is used instead.
+        The message holds the exit code and the redacted command, then
+        ``detail`` (from the error file), or bcp's own ``Error`` lines when
+        there is no detail. Every password is replaced by ``*****``.
         """
-        message = f"bcp failed with exit code {exit_code}: {redact_argv(argv)}"
+        message = f"{action} failed with exit code {exit_code}: {redact_argv(argv)}"
+        detail = detail or self._bcp_output_errors(output)
+        if detail:
+            message = f"{message}\n{detail}"
+        message = redact_text(message, self._bcp_secrets())
+        get_dagster_logger().error(message)
+        raise RuntimeError(message)
 
+    @staticmethod
+    def _bcp_error_file_detail(csv_file_path: Path, error_file_path: Path) -> str:
+        """The first line of bcp's error file, with the failing column's name.
+
+        Empty when bcp wrote no error file, as when it fails before the load
+        starts (a login failure, for example).
+        """
         # read as UTF-8 with errors="replace", not the platform default
         # (cp1252 on Windows), so decoding never hides the bcp error
         try:
@@ -1105,22 +1141,24 @@ class BCPCore:
             ).splitlines()
         except OSError:
             error_lines = []
-        error_line = next((_.strip() for _ in error_lines if _.strip()), "")
-
+        error_line = next((line.strip() for line in error_lines if line.strip()), "")
         if not error_line:
-            errors = self._bcp_output_errors(output)
-            return f"{message}\n{errors}" if errors else message
+            return ""
 
-        message = f"{message}\n{error_line}"
         column_number = re.search(r"(?<=Column )\d+", error_line)
-        if column_number is not None:
-            column_index = int(column_number.group(0)) - 1
-            header = csv_file_path.read_text(
-                encoding="utf-8", errors="replace"
-            ).splitlines()[0].split("\t")
-            if 0 <= column_index < len(header):
-                message = f"{message} - column name: {header[column_index]}"
-        return message
+        if column_number is None:
+            return error_line
+        column_index = int(column_number.group(0)) - 1
+        # the header names the columns; if it can't be read, the error line
+        # alone must still be reported
+        try:
+            with csv_file_path.open(encoding="utf-8", errors="replace") as csv_file:
+                header = csv_file.readline().rstrip("\r\n").split("\t")
+        except OSError:
+            return error_line
+        if 0 <= column_index < len(header):
+            return f"{error_line} - column name: {header[column_index]}"
+        return error_line
 
     # endregion
 

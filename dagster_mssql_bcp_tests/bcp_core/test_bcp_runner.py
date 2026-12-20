@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from dagster_mssql_bcp.bcp_core import BCPConnectionConfig
-from dagster_mssql_bcp.bcp_core.bcp_runner import redact_argv, run_bcp
+from dagster_mssql_bcp.bcp_core.bcp_runner import redact_argv, redact_text, run_bcp
 from dagster_mssql_bcp.bcp_polars import PolarsBCP
 
 HOSTILE_PASSWORD = "p$w d\"x;y$(touch x)"
@@ -61,6 +61,15 @@ class TestParseBcpArgs:
             "-c",
         ]
 
+    def test_empty_login_values_are_kept(self):
+        # a bare -P would make bcp read -d as the password
+        argv = make_engine(username="", password="")._parse_bcp_args({})
+        assert argv == ["-U", "", "-P", "", "-d", "stage", "-S", "localhost,1433"]
+
+    def test_empty_login_value_from_bcp_arguments_is_kept(self):
+        argv = make_engine(bcp_arguments={"-P": ""})._parse_bcp_args({"-c": ""})
+        assert argv[argv.index("-P") + 1] == ""
+
     def test_values_are_literal(self):
         engine = make_engine(
             password=HOSTILE_PASSWORD, staging_database="stage; touch /tmp/pwned"
@@ -83,10 +92,40 @@ class TestRedactArgv:
     def test_attached_password_hidden(self):
         assert redact_argv(["bcp", "-Psecret"]) == "bcp '-P*****'"
 
+    def test_password_hidden_when_another_item_is_dash_p(self):
+        # a username of -P must not take the slot of the real password
+        line = redact_argv(
+            ["bcp", "-U", "-P", "-P", HOSTILE_PASSWORD, "-d", "db"],
+            secrets=[HOSTILE_PASSWORD],
+        )
+        assert HOSTILE_PASSWORD not in line
+        assert "touch" not in line
+
+    def test_secret_hidden_anywhere(self):
+        line = redact_argv(["bcp", f"x{HOSTILE_PASSWORD}y"], secrets=[HOSTILE_PASSWORD])
+        assert HOSTILE_PASSWORD not in line
+        assert line == "bcp 'x*****y'"
+
+    def test_empty_password_shown_as_redacted(self):
+        assert redact_argv(["bcp", "-P", "", "-d", "db"], secrets=[""]) == (
+            "bcp -P '*****' -d db"
+        )
+
     def test_without_password(self):
         assert redact_argv(["bcp", "[s].[t]", "in", "a b.csv", "-T"]) == (
             "bcp '[s].[t]' in 'a b.csv' -T"
         )
+
+
+class TestRedactText:
+    def test_every_occurrence(self):
+        assert redact_text("a pw b pw", ["pw"]) == "a ***** b *****"
+
+    def test_empty_secret_ignored(self):
+        assert redact_text("abc", [""]) == "abc"
+
+    def test_longest_secret_first(self):
+        assert redact_text("secret123", ["secret", "secret123"]) == "*****"
 
 
 class ListLog:
@@ -123,6 +162,17 @@ class TestRunBcp:
         assert code == 3
         assert output.splitlines() == ["arg:'a'", "arg:'b'"]
         assert log.lines == ["arg:'a'", "arg:'b'"]
+
+    def test_output_redacted(self, fake_bcp):
+        log = ListLog()
+        output, _ = run_bcp(
+            [sys.executable, str(fake_bcp), "0", HOSTILE_PASSWORD],
+            log,
+            secrets=[HOSTILE_PASSWORD],
+        )
+        assert HOSTILE_PASSWORD not in output
+        assert not any(HOSTILE_PASSWORD in line for line in log.lines)
+        assert output.splitlines() == ["arg:'*****'"]
 
     def test_cwd(self, tmp_path):
         script = tmp_path / "cwd.py"
@@ -172,6 +222,56 @@ class TestRunBcp:
         assert process.returncode is not None
 
 
+class TestStop:
+    """A process that ignores terminate() is killed, not waited on forever."""
+
+    class StubbornProcess:
+        def __init__(self, wait_error):
+            self.calls: list[str] = []
+            self.wait_error = wait_error
+
+        def terminate(self):
+            self.calls.append("terminate")
+
+        def kill(self):
+            self.calls.append("kill")
+
+        def wait(self, timeout=None):
+            self.calls.append(f"wait({timeout})")
+            if timeout is not None:
+                raise self.wait_error
+
+    def test_killed_after_timeout(self):
+        from subprocess import TimeoutExpired
+
+        from dagster_mssql_bcp.bcp_core import bcp_runner
+
+        process = self.StubbornProcess(TimeoutExpired("bcp", 1))
+        bcp_runner._stop(process)
+        timeout = bcp_runner.TERMINATE_TIMEOUT_SECONDS
+        assert process.calls == ["terminate", f"wait({timeout})", "kill", "wait(None)"]
+
+    def test_killed_on_second_interrupt(self):
+        from dagster_mssql_bcp.bcp_core import bcp_runner
+
+        process = self.StubbornProcess(KeyboardInterrupt())
+        with pytest.raises(KeyboardInterrupt):
+            bcp_runner._stop(process)
+        assert process.calls[-2:] == ["kill", "wait(None)"]
+
+
+class TestBcpSecrets:
+    def test_configured_password(self):
+        assert make_engine(password="pw")._bcp_secrets() == ["pw"]
+
+    def test_no_password(self):
+        assert make_engine(password=None)._bcp_secrets() == []
+
+    def test_bcp_arguments_passwords(self):
+        engine = make_engine(bcp_arguments={"-P": "other", "-Pattached": ""})
+        assert engine._bcp_secrets() == ["pw", "other", "attached"]
+
+
 class TestBcpCommands:
     """The argv that format file generation and the load pass to bcp."""
 
@@ -208,7 +308,8 @@ class TestBcpCommands:
         assert argv[:4] == ["/x/bcp", "[s].[t]", "in", str(tmp_path / "d.csv")]
         assert argv[argv.index("-e") + 1] == str(tmp_path / "e.err")
         assert argv[argv.index("-t") + 1] == "\t"
-        assert "-m1" in argv
+        assert argv[argv.index("-m") + 1] == "1"
+        assert argv[argv.index("-F") + 1] == "2"
 
 
 class TestBcpFailures:
@@ -260,6 +361,40 @@ class TestBcpFailures:
         assert "#@ Row 2, Column 2: Invalid character value - column name: b" in message
         assert "\nx" not in message
 
+    def test_missing_csv_keeps_error_line(self, engine, monkeypatch, tmp_path):
+        self.fail_with(engine, monkeypatch, "", 1)
+        error_file = tmp_path / "e.err"
+        error_file.write_text("#@ Row 2, Column 1: bad\n", encoding="utf-8")
+        with pytest.raises(RuntimeError, match="Column 1: bad$"):
+            engine._insert_with_bcp(
+                "s", "t", tmp_path / "missing.csv", tmp_path / "f.fmt", error_file
+            )
+
+    def test_empty_csv_keeps_error_line(self, engine, monkeypatch, tmp_path):
+        self.fail_with(engine, monkeypatch, "", 1)
+        csv_file = tmp_path / "d.csv"
+        csv_file.write_text("", encoding="utf-8")
+        error_file = tmp_path / "e.err"
+        error_file.write_text("#@ Row 2, Column 2: bad\n", encoding="utf-8")
+        with pytest.raises(RuntimeError, match="Column 2: bad$"):
+            engine._insert_with_bcp("s", "t", csv_file, tmp_path / "f.fmt", error_file)
+
+    def test_password_in_bcp_output_redacted(self, engine, monkeypatch, tmp_path):
+        self.fail_with(
+            engine, monkeypatch, f"Error = login failed for {HOSTILE_PASSWORD}\n", 1
+        )
+        with pytest.raises(RuntimeError) as error:
+            engine._generate_format_file("s", "t", tmp_path / "f.fmt")
+        assert HOSTILE_PASSWORD not in str(error.value)
+        assert "login failed for *****" in str(error.value)
+
+    def test_password_hidden_when_username_is_dash_p(self, monkeypatch, tmp_path):
+        engine = make_engine(username="-P", password=HOSTILE_PASSWORD)
+        self.fail_with(engine, monkeypatch, "Error = x\n", 1)
+        with pytest.raises(RuntimeError) as error:
+            engine._generate_format_file("s", "t", tmp_path / "f.fmt")
+        assert HOSTILE_PASSWORD not in str(error.value)
+
     def test_column_number_out_of_range(self, engine, monkeypatch, tmp_path):
         self.fail_with(engine, monkeypatch, "", 1)
         csv_file = tmp_path / "d.csv"
@@ -276,11 +411,14 @@ def test_command_logged_redacted(caplog, monkeypatch):
     engine = make_engine(password=HOSTILE_PASSWORD)
     ran = []
     monkeypatch.setattr(
-        bcp_core, "run_bcp", lambda argv, log, cwd: ran.append(argv) or ("", 0)
+        bcp_core,
+        "run_bcp",
+        lambda argv, log, cwd, secrets: ran.append((argv, secrets)) or ("", 0),
     )
     with caplog.at_level(logging.DEBUG):
         engine._run_bcp(["bcp", *engine._parse_bcp_args({"-r": "\n"})], Path("."))
-    [argv] = ran
+    [(argv, secrets)] = ran
     assert HOSTILE_PASSWORD in argv
+    assert secrets == [HOSTILE_PASSWORD]
     assert HOSTILE_PASSWORD not in caplog.text
     assert "-P '*****'" in caplog.text
