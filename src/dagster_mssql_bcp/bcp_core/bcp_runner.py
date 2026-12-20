@@ -17,7 +17,7 @@ from logging import Logger
 from pathlib import Path
 from subprocess import PIPE, STDOUT, Popen, TimeoutExpired, list2cmdline
 
-REDACTED = "*****"
+from .redaction import REDACTED, redact_text, usable_secrets
 
 # how long bcp gets to exit after it is asked to stop, before it is killed
 TERMINATE_TIMEOUT_SECONDS = 10
@@ -83,7 +83,7 @@ def run_bcp(
     redacted the same way. If the caller is interrupted (for example the run
     is cancelled), the process is stopped rather than left running.
     """
-    secrets = _usable_secrets(secrets)
+    secrets = usable_secrets(secrets)
     process = Popen(
         list(argv),
         shell=False,
@@ -170,19 +170,6 @@ def error_file_detail(csv_file_path: Path, error_file_path: Path) -> str:
     if 0 <= column_index < len(header):
         return f"{error_line} - column name: {header[column_index]}"
     return error_line
-
-
-def _usable_secrets(secrets: Iterable[str]) -> list[str]:
-    # an empty secret would match everywhere; longest first, so a secret that
-    # contains another is replaced whole
-    return sorted({s for s in secrets if s}, key=len, reverse=True)
-
-
-def redact_text(text: str, secrets: Iterable[str]) -> str:
-    """Return ``text`` with every occurrence of each secret replaced."""
-    for secret in _usable_secrets(secrets):
-        text = text.replace(secret, REDACTED)
-    return text
 
 
 def _password_slots(argv: Iterable[str]) -> Iterator[tuple[int, str, str]]:

@@ -449,6 +449,15 @@ class TestBcpFailures:
         assert "-P '*****'" in message
         assert "login failed for *****" in message
 
+    def test_format_file_with_wrong_bcp_path(self, tmp_path):
+        bcp_path = str(tmp_path / "no_such_bcp")
+        engine = make_offline_engine(password=HOSTILE_PASSWORD, bcp_path=bcp_path)
+        with pytest.raises(FileNotFoundError) as error:
+            engine._generate_format_file("s", "t", tmp_path / "f.fmt")
+        assert bcp_path in str(error.value)
+        assert HOSTILE_PASSWORD not in str(error.value)
+        assert not (tmp_path / "f.fmt").exists()
+
     def test_column_number_out_of_range(self, engine, monkeypatch, tmp_path):
         self.fail_with(engine, monkeypatch, "", 1)
         csv_file = tmp_path / "d.csv"

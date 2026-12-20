@@ -1,5 +1,4 @@
 from abc import ABC, abstractmethod
-from urllib.parse import quote_plus
 from uuid import uuid4
 
 from dagster import (
@@ -14,8 +13,8 @@ from sqlalchemy import URL
 
 from .asset_schema import AssetSchema
 from .bcp_resource import BCPResource
-from .bcp_runner import redact_text
 from .mssql_connection import connect_mssql, execute_sql
+from .redaction import password_forms, redact_text
 from .sql_safety import (
     quote_identifier,
     quote_qualified,
@@ -49,7 +48,7 @@ class BCPIOManagerCore(ConfigurableIOManager, ABC):
         try:
             return self._read_from_database(sql=_sql, connection_string=connection_str)
         except Exception as error:  # noqa: BLE001 - any driver error may hold the URI
-            secrets = [connection_str, *_password_forms(self.resource.password)]
+            secrets = [connection_str, *password_forms(self.resource.password)]
             message = redact_text(f"{type(error).__name__}: {error}", secrets)
             raise RuntimeError(
                 f"Reading {schema}.{table} from the database failed: {message}"
@@ -194,15 +193,3 @@ class BCPIOManagerCore(ConfigurableIOManager, ABC):
         """Checks if frame is empty"""
         raise NotImplementedError
 
-
-def _password_forms(password: str | None) -> list[str]:
-    """``password`` as written, as SQLAlchemy quotes it in a URI and as
-    ``quote_plus`` quotes it, so it is redacted in any of those forms."""
-    if not password:
-        return []
-    rendered = URL.create("x", username="u", password=password).render_as_string(
-        hide_password=False
-    )
-    # "x://u:<quoted password>@"
-    sqlalchemy_form = rendered[len("x://u:") : -1]
-    return [password, sqlalchemy_form, quote_plus(password)]
