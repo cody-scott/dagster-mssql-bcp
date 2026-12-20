@@ -2,6 +2,7 @@
 connection records every statement and its bound parameters."""
 
 import re
+from contextlib import contextmanager
 
 import pytest
 
@@ -457,3 +458,54 @@ class TestBcpErrorReport:
 
     def test_missing_error_file(self, engine, monkeypatch, tmp_path):
         self.run(engine, monkeypatch, tmp_path, None)
+
+
+def test_validate_bcp_load_no_result(engine):
+    with pytest.raises(ValueError, match="No result from validation"):
+        engine._validate_bcp_load(RecordingConnection(rows=[]), "s", "t", 3)
+
+
+def test_validate_bcp_load_count_mismatch(engine):
+    with pytest.raises(ValueError, match="Validation failed"):
+        engine._validate_bcp_load(RecordingConnection(rows=[(2,)]), "s", "t", 3)
+
+
+def test_validate_bcp_load_matching_count(engine):
+    assert engine._validate_bcp_load(RecordingConnection(rows=[(3,)]), "s", "t", 3) == 3
+
+
+class TestParseAssetSchema:
+    def test_unsupported_type(self, engine):
+        with pytest.raises(ValueError, match="NOT_A_TYPE"):
+            engine._parse_asset_schema("s", "t", [{"name": "a", "type": "NOT_A_TYPE"}])
+
+    def test_not_a_list_or_asset_schema(self, engine):
+        """Anything but None, a list or an AssetSchema is rejected without a
+        database lookup."""
+        with pytest.raises(ValueError, match="No data table"):
+            engine._parse_asset_schema("s", "t", {"name": "a", "type": "INT"})
+
+    def test_missing_table_and_no_schema(self, engine, monkeypatch):
+        """With no asset schema, a table the lookup doesn't find is an error."""
+        from dagster_mssql_bcp.bcp_core import bcp_core
+
+        connection = RecordingConnection(rows=[])
+
+        @contextmanager
+        def connect(config, connection_only=False):
+            yield connection
+
+        monkeypatch.setattr(bcp_core, "connect_mssql", connect)
+        with pytest.raises(ValueError, match="No data table"):
+            engine._parse_asset_schema("s", "t", None)
+        assert connection.calls[0][1] == ("s", "t")
+
+
+def test_format_file_with_wrong_bcp_path(tmp_path):
+    bcp_path = str(tmp_path / "no_such_bcp")
+    engine = make_offline_engine(password="a-secret-password", bcp_path=bcp_path)
+    with pytest.raises(FileNotFoundError) as error:
+        engine._generate_format_file("s", "t", tmp_path / "f.fmt")
+    assert bcp_path in str(error.value)
+    assert "a-secret-password" not in str(error.value)
+    assert not (tmp_path / "f.fmt").exists()

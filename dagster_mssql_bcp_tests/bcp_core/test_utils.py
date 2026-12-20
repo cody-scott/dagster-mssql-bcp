@@ -327,3 +327,10 @@ def test_time_window_datetime_column_compares_as_datetime(
     }
     _, params = utils.get_cleanup_statement("t", "s", ctx)
     assert params == ["s", "t", datetime(2020, 1, 1), datetime(2020, 1, 2)]
+
+
+def test_multi_partition_expr_missing_dimension(output_context__multi_partition):
+    ctx = output_context__multi_partition
+    ctx.definition_metadata = {"partition_expr": {"date": "date_field"}}
+    with pytest.raises(ValueError, match="no column for dimension 'static'"):
+        utils._partition_where_clause(ctx)

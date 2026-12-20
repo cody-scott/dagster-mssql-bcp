@@ -60,6 +60,8 @@ metadata={
 
 Partition keys are matched exactly. Static and dynamic partitions use `[column] = key`, so a key `a_b` only matches `a_b` and not `a-b`. Time windows use `[column] >= start AND [column] < end`, comparing the window's wall-clock times. The bounds are compared as datetimes, unless the asset schema declares the partition column as `VARCHAR` or `NVARCHAR`: then they are compared as `YYYY-MM-DD HH:MM:SS` strings, so a stored value that is not a valid datetime does not make the query fail. When writing, the keys are bound parameters. When reading, `load_input` goes through connectorx, which takes no parameters, so the keys are written into the query as escaped literals.
 
+`load_input` reads with `pl.read_database_uri` (polars) or `pd.read_sql` (pandas), which are given a connection URI that contains the password. If the read fails, the error is raised again as a `RuntimeError` naming the table and the original error, with the URI and the password replaced by `*****`. The original exception is not chained, because its text may contain the URI.
+
 ## BCP Data Requirements
 
 The BCP tool requires the data to be in a specific structure. This includes...

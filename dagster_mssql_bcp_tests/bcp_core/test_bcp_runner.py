@@ -394,6 +394,17 @@ class TestBcpFailures:
             "\n#@ Row 2, Column 2: Invalid character value - column name: b"
         )
 
+    def test_error_file_line_without_column(self, engine, monkeypatch, tmp_path):
+        self.fail_with(engine, monkeypatch, "", 1)
+        csv_file = tmp_path / "d.csv"
+        csv_file.write_text("a\tb\n1\tx\n", encoding="utf-8")
+        error_file = tmp_path / "e.err"
+        error_file.write_text("#@ Row 2: Unexpected EOF\n", encoding="utf-8")
+        with pytest.raises(RuntimeError) as error:
+            engine._insert_with_bcp("s", "t", csv_file, tmp_path / "f.fmt", error_file)
+        assert str(error.value).endswith("\n#@ Row 2: Unexpected EOF")
+        assert "column name" not in str(error.value)
+
     def test_missing_csv_keeps_error_line(self, engine, monkeypatch, tmp_path):
         self.fail_with(engine, monkeypatch, "", 1)
         error_file = tmp_path / "e.err"
