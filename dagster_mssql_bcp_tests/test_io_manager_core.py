@@ -3,6 +3,7 @@ managers that the load tests don't reach: reading, the empty check,
 ``handle_output`` edge cases and read errors. Tests that don't need SQL Server
 point at a port where none listens, so a test that connects by mistake fails."""
 
+import sys
 from urllib.parse import quote_plus
 
 import pandas as pd
@@ -10,6 +11,7 @@ import polars as pl
 import pytest
 from dagster import AssetKey, build_input_context, build_output_context
 from sqlalchemy import URL
+from sqlalchemy.exc import DBAPIError, OperationalError
 
 from dagster_mssql_bcp.bcp_core import (
     BCPResource,
@@ -179,7 +181,7 @@ def test_handle_output_one_part_key_defaults_to_dbo(framework):
 def load_input_failing_with(framework, monkeypatch, password, make_error):
     """Run ``load_input`` with a ``_read_from_database`` that raises
     ``make_error(connection_string)``; return the URI it was given and the
-    ``RuntimeError`` raised."""
+    error raised."""
     io_manager = make_io_manager(framework, **unreachable_settings(password=password))
     seen = {}
 
@@ -189,7 +191,7 @@ def load_input_failing_with(framework, monkeypatch, password, make_error):
 
     monkeypatch.setattr(type(io_manager), "_read_from_database", fail)
     context = build_input_context(asset_key=AssetKey(["dbo", "t"]))
-    with pytest.raises(RuntimeError) as error:
+    with pytest.raises(Exception) as error:
         io_manager.load_input(context)
     return seen["uri"], error.value
 
@@ -208,15 +210,16 @@ def test_load_input_error_hides_password(framework, monkeypatch):
     )
 
     message = str(error)
+    assert type(error) is ValueError
     assert uri.startswith("mssql+pyodbc://u:")
     assert PASSWORD not in message
     assert uri not in message
     assert "%40ss" not in message
     assert quote_plus(PASSWORD) not in message
-    assert message.startswith(
-        "Reading dbo.t from the database failed: ValueError: could not connect to *****"
-    )
+    assert message.startswith("could not connect to *****")
     assert message.count(REDACTED) == 4
+    if sys.version_info >= (3, 11):
+        assert error.__notes__ == ["Reading dbo.t from the database failed"]
     # the original, which holds the URI, is neither the cause nor the context
     # shown with the traceback
     assert error.__cause__ is None
@@ -231,7 +234,27 @@ def test_load_input_error_without_password(framework, monkeypatch):
         "",
         lambda uri: ValueError("Invalid object name 'dbo.t'"),
     )
-    assert "Invalid object name 'dbo.t'" in str(error)
+    assert type(error) is ValueError
+    assert str(error) == "Invalid object name 'dbo.t'"
+
+
+@pytest.mark.parametrize("framework", FRAMEWORKS)
+def test_load_input_sqlalchemy_error_keeps_type(framework, monkeypatch):
+    """pandas reads through SQLAlchemy, whose errors wrap the driver's."""
+
+    def make_error(uri):
+        driver_error = ValueError(f"login failed for {uri} with {PASSWORD}")
+        return OperationalError("SELECT 1", {"uri": uri}, driver_error)
+
+    uri, error = load_input_failing_with(framework, monkeypatch, PASSWORD, make_error)
+
+    assert type(error) is OperationalError
+    assert type(error.orig) is ValueError
+    for text in (str(error), repr(error), str(error.orig), repr(error.params)):
+        assert PASSWORD not in text
+        assert uri not in text
+    assert "login failed for *****" in str(error)
+    assert error.__traceback__ is not None
 
 
 def test_load_input_wrong_password_hides_password():
@@ -243,9 +266,8 @@ def test_load_input_wrong_password_hides_password():
         "pandas", **live_settings(password=wrong_password)
     )
     context = build_input_context(asset_key=AssetKey(["dbo", "t"]))
-    with pytest.raises(RuntimeError) as error:
+    with pytest.raises(DBAPIError) as error:
         io_manager.load_input(context)
     assert "Login failed" in str(error.value)
     assert wrong_password not in str(error.value)
     assert "Wr0ng-p%40ssword" not in str(error.value)
-

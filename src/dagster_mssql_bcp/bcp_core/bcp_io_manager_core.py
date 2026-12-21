@@ -14,7 +14,7 @@ from sqlalchemy import URL
 from .asset_schema import AssetSchema
 from .bcp_resource import BCPResource
 from .mssql_connection import connect_mssql, execute_sql
-from .redaction import password_forms, redact_text
+from .redaction import password_forms, redact_exception
 from .sql_safety import (
     quote_identifier,
     quote_qualified,
@@ -43,16 +43,17 @@ class BCPIOManagerCore(ConfigurableIOManager, ABC):
         ).render_as_string(hide_password=False)
 
         # connectorx only takes a URI, so the URI carries the password. Any
-        # read error is raised again with it redacted, and without the
-        # original chained, since that may show the URI.
+        # read error is raised again, as the same type and with the same
+        # traceback, with the URI and the password redacted. The original is
+        # not chained, since its text may show the URI.
         try:
             return self._read_from_database(sql=_sql, connection_string=connection_str)
         except Exception as error:  # noqa: BLE001 - any driver error may hold the URI
             secrets = [connection_str, *password_forms(self.resource.password)]
-            message = redact_text(f"{type(error).__name__}: {error}", secrets)
-            raise RuntimeError(
-                f"Reading {schema}.{table} from the database failed: {message}"
-            ) from None
+            redacted = redact_exception(error, secrets)
+            if hasattr(redacted, "add_note"):  # Python 3.11+
+                redacted.add_note(f"Reading {schema}.{table} from the database failed")
+            raise redacted.with_traceback(error.__traceback__) from None
 
     @abstractmethod
     def _read_from_database(self, sql: str, connection_string: str):
@@ -192,4 +193,3 @@ class BCPIOManagerCore(ConfigurableIOManager, ABC):
     def check_empty(self, obj) -> bool:
         """Checks if frame is empty"""
         raise NotImplementedError
-
