@@ -529,6 +529,20 @@ class TestAssetSchemaValidation:
         assert schema.get_columns() == ["a", "b"]
         assert schema.get_sql_columns() == ['[a] INT', '[b] NVARCHAR(MAX)']
 
+    @pytest.mark.parametrize("column_type", ["VARCHAR", "NVARCHAR"])
+    @pytest.mark.parametrize(
+        "length_key",
+        [{}, {"length": None}],
+        ids=["length_missing", "length_none"],
+    )
+    def test_text_length_defaults_to_max(self, column_type, length_key):
+        schema = asset_schema.AssetSchema(
+            [{"name": "a", "type": column_type, **length_key}]
+        )
+        expected = [f"[a] {column_type}(MAX)"]
+        assert schema.get_sql_columns() == expected
+        assert schema.get_sql_columns(staging=True) == expected
+
     @pytest.mark.parametrize(
         "column",
         [
