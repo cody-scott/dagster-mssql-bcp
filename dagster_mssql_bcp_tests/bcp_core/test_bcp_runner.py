@@ -394,6 +394,17 @@ class TestBcpFailures:
             "\n#@ Row 2, Column 2: Invalid character value - column name: b"
         )
 
+    def test_error_file_line_without_column(self, engine, monkeypatch, tmp_path):
+        self.fail_with(engine, monkeypatch, "", 1)
+        csv_file = tmp_path / "d.csv"
+        csv_file.write_text("a\tb\n1\tx\n", encoding="utf-8")
+        error_file = tmp_path / "e.err"
+        error_file.write_text("#@ Row 2: Unexpected EOF\n", encoding="utf-8")
+        with pytest.raises(RuntimeError) as error:
+            engine._insert_with_bcp("s", "t", csv_file, tmp_path / "f.fmt", error_file)
+        assert str(error.value).endswith("\n#@ Row 2: Unexpected EOF")
+        assert "column name" not in str(error.value)
+
     def test_missing_csv_keeps_error_line(self, engine, monkeypatch, tmp_path):
         self.fail_with(engine, monkeypatch, "", 1)
         error_file = tmp_path / "e.err"
@@ -437,6 +448,15 @@ class TestBcpFailures:
         assert message.startswith("bcp format file generation failed with exit code 1: ")
         assert "-P '*****'" in message
         assert "login failed for *****" in message
+
+    def test_format_file_with_wrong_bcp_path(self, tmp_path):
+        bcp_path = str(tmp_path / "no_such_bcp")
+        engine = make_offline_engine(password=HOSTILE_PASSWORD, bcp_path=bcp_path)
+        with pytest.raises(FileNotFoundError) as error:
+            engine._generate_format_file("s", "t", tmp_path / "f.fmt")
+        assert bcp_path in str(error.value)
+        assert HOSTILE_PASSWORD not in str(error.value)
+        assert not (tmp_path / "f.fmt").exists()
 
     def test_column_number_out_of_range(self, engine, monkeypatch, tmp_path):
         self.fail_with(engine, monkeypatch, "", 1)

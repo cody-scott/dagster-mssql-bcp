@@ -24,10 +24,10 @@ from .bcp_runner import (
     error_file_detail,
     option_argv,
     output_errors,
-    redact_text,
     run_bcp,
 )
 from .mssql_connection import connect_mssql, execute_sql
+from .redaction import redact_text
 from .sql_safety import (
     quote_identifier,
     quote_qualified,
@@ -484,9 +484,11 @@ class BCPCore:
         Args:
             schema (str): The schema name of the table.
             table (str): The table name.
-            asset_schema (None or list): The asset schema to be parsed. If None,
-                         the schema is retrieved from the database.
-                         If a list, it is converted to an `AssetSchema` object.
+            asset_schema (None, list or AssetSchema): The asset schema to be
+                         parsed. If None, the schema is retrieved from the
+                         database. If a list, it is converted to an
+                         `AssetSchema` object. Any other type raises a
+                         `ValueError`.
         Returns:
             AssetSchema: The parsed asset schema.
         """
@@ -504,10 +506,11 @@ class BCPCore:
                 )
         elif isinstance(asset_schema, list):
             asset_schema = AssetSchema(asset_schema)
-        elif isinstance(asset_schema, AssetSchema):
-            pass
-        else:
-            asset_schema = None
+        elif not isinstance(asset_schema, AssetSchema):
+            raise ValueError(
+                f"Invalid asset schema of type {type(asset_schema).__name__}: "
+                "must be a list or an AssetSchema"
+            )
 
         if asset_schema is None:
             raise ValueError("No data table provided in metadata")
