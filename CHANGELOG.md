@@ -11,6 +11,21 @@ Each change is followed by what to do, if anything.
 - **Python 3.11 or newer is required.** 0.1.5 claimed Python 3.8 and later. CI tests 3.11, 3.12, 3.13 and 3.14.
   *Migration:* upgrade Python to 3.11 or newer, or stay on 0.1.5.
 
+- **`PandasBCP` and `PolarsBCP` take a config object.** They no longer take connection settings as keyword arguments: `PandasBCP(host=..., database=...)` raises `TypeError`. Settings now live on the new `BCPConnectionConfig`, a pydantic model exported from `dagster_mssql_bcp.bcp_core`.
+  *Migration:* write `PandasBCP(config=BCPConnectionConfig(host=..., port="1433", database=...))`, and the same for `PolarsBCP`.
+
+- **`port` is required and must be a string.** It defaulted to `"1433"` and an int was converted. Leaving it out, or passing `1433`, now raises a validation error.
+  *Migration:* pass `port="1433"` (or your port) as a string.
+
+- **Engine settings moved under `.config`.** `bcp.host`, `bcp.database`, `bcp.row_hash_column_name` and the other settings are now `bcp.config.host` and so on. `bcp.config` was a dict and is now the `BCPConnectionConfig`; the old dict is `bcp.config.config`.
+  *Migration:* read settings through `bcp.config`.
+
+- **`PandasBCPResource` and `PolarsBCPResource` no longer inherit the engine.** They used to subclass `PandasBCP` and `PolarsBCP`, so every engine method was on the resource. They now offer `load_bcp(...)`, the connection settings, and a new `get_engine()` that returns a `PandasBCP` or `PolarsBCP` built from them. Both IO managers declare `resource: BCPResource`.
+  *Migration:* call methods other than `load_bcp` on `resource.get_engine()`.
+
+- **Config values are normalised when the config is built.** `query_props` values are turned into strings (booleans into `yes`/`no`, as before), int values in `bcp_arguments` are turned into strings, and `staging_database` defaults to `""`, meaning the same as `database`, instead of `None`.
+  *Migration:* none, unless you compare these values. Then expect strings.
+
 - **`bcp_arguments` values are passed to `bcp` literally.** `bcp` now runs from an argument list, with no shell, on every platform. Shell quotes you put around a value reach `bcp` as part of the value.
   *Migration:* drop embedded quotes, for example `{"-t": '"\t"'}` becomes `{"-t": "\t"}`. Flags with an empty value, such as `{"-u": ""}`, are unchanged.
 
@@ -59,6 +74,10 @@ Each change is followed by what to do, if anything.
 - `bcp` runs without a shell, so a name or password holding `$(...)`, backticks or `;` reaches it as one literal argument.
 - The password is replaced by `*****` in logged command lines, `bcp` output, error messages and read errors, in the forms a driver might echo it (URL-quoted, ODBC-escaped and `repr`-escaped).
 - `bcp` only takes a SQL login's password on its command line, where other users of the machine can see it. The README's Security section describes `-T` and `-G` as alternatives.
+
+### Added
+
+- `dagster_mssql_bcp.bcp_core` exports `BCPConnectionConfig`, `BCPResource`, `execute_sql`, and the quoting and validation helpers `quote_identifier`, `quote_qualified`, `quote_string_literal`, `render_literal`, `validate_identifier` and `validate_uuid`.
 
 ### Fixes
 
