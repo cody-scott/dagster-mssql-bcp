@@ -25,7 +25,7 @@ pip install "dagster-mssql-bcp[all]"      # both
 
 With uv: `uv add "dagster-mssql-bcp[polars]"`.
 
-Requires Python 3.10 or newer.
+Requires Python 3.11 or newer.
 
 ### BCP Utility
 

@@ -41,7 +41,7 @@ try_("Int64 overflow into INT", lambda: cur.bulkcopy_arrow("dbo.w_t", pl.DataFra
 # Naive datetime into DATETIMEOFFSET, tz-aware into DATETIME2
 cur.execute("DROP TABLE IF EXISTS dbo.tz_t; CREATE TABLE dbo.tz_t (a DATETIMEOFFSET, b DATETIME2)")
 try_("naive->DTO, aware->DT2", lambda: cur.bulkcopy_arrow("dbo.tz_t", pl.DataFrame({
-    "a": [dt.datetime(2024, 1, 1)], "b": [dt.datetime(2024, 1, 1, tzinfo=dt.timezone.utc)]}))["rows_copied"])
+    "a": [dt.datetime(2024, 1, 1)], "b": [dt.datetime(2024, 1, 1, tzinfo=dt.UTC)]}))["rows_copied"])
 
 # Option B: all-NVARCHAR staging, then CAST in INSERT..SELECT (mirrors today's design)
 cur.execute("DROP TABLE IF EXISTS dbo.stg; CREATE TABLE dbo.stg (i NVARCHAR(MAX), d NVARCHAR(MAX), b NVARCHAR(MAX))")

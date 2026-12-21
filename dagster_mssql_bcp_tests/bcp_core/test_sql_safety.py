@@ -1,5 +1,5 @@
 import uuid
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta, timezone
 
 import pytest
 
@@ -157,6 +157,6 @@ def test_render_literal_rejects_other_types(value):
 
 
 def test_naive_datetime():
-    value = datetime(2020, 1, 2, 3, tzinfo=timezone.utc)
+    value = datetime(2020, 1, 2, 3, tzinfo=UTC)
     assert naive_datetime(value) == datetime(2020, 1, 2, 3)
     assert naive_datetime(value).tzinfo is None

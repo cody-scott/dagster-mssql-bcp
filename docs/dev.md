@@ -41,7 +41,7 @@ uv run pytest
 uv run ruff check             # lint; CI runs this as a separate job
 ```
 
-To try another Python version: `uv run --python 3.10 pytest`. CI runs 3.10, 3.11, 3.12 and 3.13.
+To try another Python version: `uv run --python 3.11 pytest`. CI runs 3.11, 3.12, 3.13 and 3.14.
 
 ### Building
 
