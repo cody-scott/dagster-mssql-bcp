@@ -30,7 +30,7 @@ pl.DataFrame(
 ## Geography/Geometry
 
 For geography and geometry types, these also need to be cast to the hex format for their WKB representation. 
-You may also provide an SRID, otherwise it will default to 4326, aka, web mercator.
+You may also provide an SRID, otherwise it will default to 4326 (WGS 84, latitude and longitude).
 
 This example uses geopandas to convert the data to hex.
 ```python

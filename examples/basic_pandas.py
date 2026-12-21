@@ -13,7 +13,8 @@ io_manager = PandasBCPIOManager(
         query_props={
             "TrustServerCertificate": "yes",
         },
-        bcp_arguments={"-u": ""},
+        # values reach bcp literally, with no shell: write {"-t": "\t"}, not {"-t": '"\t"'}
+        bcp_arguments={"-u": "", "-b": "5000"},
         bcp_path="/opt/mssql-tools18/bin/bcp",
     )
 )

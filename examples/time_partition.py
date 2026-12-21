@@ -13,7 +13,8 @@ io_manager = PolarsBCPIOManager(
         query_props={
             "TrustServerCertificate": "yes",
         },
-        bcp_arguments={"-u": ""},
+        # values reach bcp literally, with no shell: write {"-t": "\t"}, not {"-t": '"\t"'}
+        bcp_arguments={"-u": "", "-b": "5000"},
         bcp_path="/opt/mssql-tools18/bin/bcp",
     )
 )
@@ -28,7 +29,7 @@ io_manager = PolarsBCPIOManager(
         "schema": "my_schema",
         "partition_expr": "datetime_column",
     },
-    partition=DailyPartitionsDefinition(start_date="2022-01-01", end_date="2022-01-03"),
+    partitions_def=DailyPartitionsDefinition(start_date="2022-01-01", end_date="2022-01-03"),
 )
 def my_asset(context):
     return pl.DataFrame(

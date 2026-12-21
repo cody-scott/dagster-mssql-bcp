@@ -7,6 +7,8 @@ ODBC is slow 🐢 bcp is fast! 🐰
 
 This is a custom dagster IO manager for loading data into SQL Server using the `bcp` utility.
 
+Upgrading from 0.1.x? 0.2.0 has breaking changes: see the [CHANGELOG](https://github.com/cody-scott/dagster-mssql-bcp/blob/main/CHANGELOG.md) for each one and what to change.
+
 ## What you need to run it
 
 ### Pypi
@@ -57,7 +59,7 @@ The user running the dagster pipeline must have the necessary permissions to loa
 * `-T` uses a trusted connection (Windows or Kerberos authentication): `bcp_arguments={"-T": ""}` with no `username` or `password`.
 * `-G` uses Microsoft Entra ID authentication. Only some of its forms keep secrets off the command line:
     * `-G` on its own uses the identity you are signed in as (integrated authentication), with no secret.
-    * On Linux and macOS, `-G` with `-P` set to the path of a file holding an Entra access token, and no `-U`, reads the token from that file (`bcp` 17.8 and later). See the example in [docs/dev.md](docs/dev.md#bcp-io-manager).
+    * On Linux and macOS, `-G` with `-P` set to the path of a file holding an Entra access token, and no `-U`, reads the token from that file (`bcp` 17.8 and later). See the example in [docs/dev.md](https://github.com/cody-scott/dagster-mssql-bcp/blob/main/docs/dev.md#custom-authentication).
     * `-G` with `-U` and `-P` signs in with an Entra password, and that password is on the command line like any other.
 
   See [Authenticate with Microsoft Entra ID in bcp](https://learn.microsoft.com/en-us/sql/tools/bcp/bcp-authentication).
@@ -85,7 +87,8 @@ io_manager = PolarsBCPIOManager(
         query_props={
             "TrustServerCertificate": "yes",
         },
-        bcp_arguments={"-u": ""},
+        # values reach bcp literally, with no shell: write {"-t": "\t"}, not {"-t": '"\t"'}
+        bcp_arguments={"-u": "", "-b": "5000"},
         bcp_path="/opt/mssql-tools18/bin/bcp",
     )
 )
@@ -139,7 +142,8 @@ io_manager = PandasBCPIOManager(
         query_props={
             "TrustServerCertificate": "yes",
         },
-        bcp_arguments={"-u": ""},
+        # values reach bcp literally, with no shell: write {"-t": "\t"}, not {"-t": '"\t"'}
+        bcp_arguments={"-u": "", "-b": "5000"},
         bcp_path="/opt/mssql-tools18/bin/bcp",
     )
 )
@@ -170,4 +174,4 @@ The `asset schema` defines your table structure and your asset returns your data
 
 ## Docs
 
-For more details see [assets doc](https://github.com/cody-scott/dagster-mssql-bcp/blob/main/docs/assets.md), [io manager doc](https://github.com/cody-scott/dagster-mssql-bcp/blob/main/docs/io_manager.md), and for how its implemented, the [dev doc](https://github.com/cody-scott/dagster-mssql-bcp/blob/main/docs/dev.md).
+For more details see [assets doc](https://github.com/cody-scott/dagster-mssql-bcp/blob/main/docs/assets.md), [io manager doc](https://github.com/cody-scott/dagster-mssql-bcp/blob/main/docs/io_manager.md), and for how its implemented, the [dev doc](https://github.com/cody-scott/dagster-mssql-bcp/blob/main/docs/dev.md). Changes between releases are in the [CHANGELOG](https://github.com/cody-scott/dagster-mssql-bcp/blob/main/CHANGELOG.md).
