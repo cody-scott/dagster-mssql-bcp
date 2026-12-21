@@ -5,7 +5,6 @@ checks that the rows round-trip and that ``dbo.canary`` still exists, so a
 name that escaped its quoting and ran as SQL would be caught.
 """
 
-import os
 import shutil
 import tempfile
 from contextlib import contextmanager
@@ -37,6 +36,8 @@ from dagster_mssql_bcp.bcp_polars import (
     PolarsBCPResource,
 )
 
+from .live import live_settings
+
 HOSTILE = "x'; DROP TABLE dbo.canary; --"
 NAMES = ["my table", "a]b", "o'neil", "semi;colon", "ünï", "a?b", "a:b", HOSTILE]
 FRAMEWORKS = ["polars", "pandas"]
@@ -44,22 +45,9 @@ FRAMEWORKS = ["polars", "pandas"]
 VALUES = ["it's", "semi;colon ]"]
 
 
-def settings() -> dict:
-    return {
-        "host": os.getenv("TARGET_DB__HOST", ""),
-        "port": os.getenv("TARGET_DB__PORT", "1433"),
-        "database": os.getenv("TARGET_DB__DATABASE", ""),
-        "username": os.getenv("TARGET_DB__USERNAME", ""),
-        "password": os.getenv("TARGET_DB__PASSWORD", ""),
-        "query_props": {"TrustServerCertificate": "yes"},
-        "bcp_arguments": {"-u": ""},
-        "bcp_path": "/opt/mssql-tools18/bin/bcp",
-    }
-
-
 @contextmanager
 def connect():
-    config = settings()
+    config = live_settings()
     url = URL(
         "mssql+pyodbc",
         username=config["username"],
@@ -127,14 +115,14 @@ def frame_rows(frame, columns: list[str]) -> list[tuple]:
 
 
 def make_engine(framework: str, **overrides):
-    config = BCPConnectionConfig(**(settings() | overrides))
+    config = BCPConnectionConfig(**live_settings(**overrides))
     return PolarsBCP(config=config) if framework == "polars" else PandasBCP(config=config)
 
 
 def make_io_manager(framework: str):
     if framework == "polars":
-        return PolarsBCPIOManager(resource=PolarsBCPResource(**settings()))
-    return PandasBCPIOManager(resource=PandasBCPResource(**settings()))
+        return PolarsBCPIOManager(resource=PolarsBCPResource(**live_settings()))
+    return PandasBCPIOManager(resource=PandasBCPResource(**live_settings()))
 
 
 @pytest.mark.parametrize("framework", FRAMEWORKS)

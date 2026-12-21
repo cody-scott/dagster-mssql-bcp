@@ -2,6 +2,7 @@
 connection records every statement and its bound parameters."""
 
 import re
+from contextlib import contextmanager
 
 import pytest
 
@@ -112,10 +113,25 @@ def test_create_target_tables(engine, connection):
     assert "CREATE TABLE [target db].[s].[t] ( [my col] INT )" in creates[1]
 
 
-def test_validate_bcp_load(engine):
-    connection = RecordingConnection(rows=[(3,)])
-    assert engine._validate_bcp_load(connection, "a]b", HOSTILE) == 3
-    assert connection.calls == [(f"SELECT COUNT(*) FROM [stg]]db].[a]]b].[{HOSTILE}]", ())]
+class TestValidateBcpLoad:
+    def test_counts_staging_table(self, engine):
+        connection = RecordingConnection(rows=[(3,)])
+        assert engine._validate_bcp_load(connection, "a]b", HOSTILE) == 3
+        assert connection.calls == [
+            (f"SELECT COUNT(*) FROM [stg]]db].[a]]b].[{HOSTILE}]", ())
+        ]
+
+    def test_matching_count(self, engine):
+        connection = RecordingConnection(rows=[(3,)])
+        assert engine._validate_bcp_load(connection, "s", "t", 3) == 3
+
+    def test_no_result(self, engine):
+        with pytest.raises(ValueError, match="No result from validation"):
+            engine._validate_bcp_load(RecordingConnection(rows=[]), "s", "t", 3)
+
+    def test_count_mismatch(self, engine):
+        with pytest.raises(ValueError, match="Validation failed"):
+            engine._validate_bcp_load(RecordingConnection(rows=[(2,)]), "s", "t", 3)
 
 
 def test_replace_temporary_tab_newline(engine, connection):
@@ -457,3 +473,31 @@ class TestBcpErrorReport:
 
     def test_missing_error_file(self, engine, monkeypatch, tmp_path):
         self.run(engine, monkeypatch, tmp_path, None)
+
+
+class TestParseAssetSchema:
+    def test_unsupported_type(self, engine):
+        with pytest.raises(ValueError, match="NOT_A_TYPE"):
+            engine._parse_asset_schema("s", "t", [{"name": "a", "type": "NOT_A_TYPE"}])
+
+    def test_not_a_list_or_asset_schema(self, engine):
+        """Anything but None, a list or an AssetSchema is rejected without a
+        database lookup."""
+        with pytest.raises(ValueError, match="Invalid asset schema of type dict"):
+            engine._parse_asset_schema("s", "t", {"name": "a", "type": "INT"})
+
+    def test_missing_table_and_no_schema(self, engine, monkeypatch):
+        """With no asset schema, a table the lookup doesn't find is an error."""
+        from dagster_mssql_bcp.bcp_core import bcp_core
+
+        connection = RecordingConnection(rows=[])
+
+        @contextmanager
+        def connect(config, connection_only=False):
+            yield connection
+
+        monkeypatch.setattr(bcp_core, "connect_mssql", connect)
+        with pytest.raises(ValueError, match="No data table"):
+            engine._parse_asset_schema("s", "t", None)
+        assert connection.calls[0][1] == ("s", "t")
+
