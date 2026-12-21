@@ -3,7 +3,6 @@ managers that the load tests don't reach: reading, the empty check,
 ``handle_output`` edge cases and read errors. Tests that don't need SQL Server
 point at a port where none listens, so a test that connects by mistake fails."""
 
-import sys
 from urllib.parse import quote_plus
 
 import pandas as pd
@@ -218,8 +217,7 @@ def test_load_input_error_hides_password(framework, monkeypatch):
     assert quote_plus(PASSWORD) not in message
     assert message.startswith("could not connect to *****")
     assert message.count(REDACTED) == 4
-    if sys.version_info >= (3, 11):
-        assert error.__notes__ == ["Reading dbo.t from the database failed"]
+    assert error.__notes__ == ["Reading dbo.t from the database failed"]
     # the original, which holds the URI, is neither the cause nor the context
     # shown with the traceback
     assert error.__cause__ is None

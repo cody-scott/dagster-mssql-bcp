@@ -58,9 +58,9 @@ def main():
             "dtm": [dt.datetime(2024, 1, 2, 3, 4, 5, 123000), None, dt.datetime(2000, 1, 1)],
             "dt2": [dt.datetime(2024, 1, 2, 3, 4, 5, 123456), None, dt.datetime(1, 1, 1)],
             "dto": [
-                dt.datetime(2024, 1, 2, 3, 4, 5, tzinfo=dt.timezone.utc),
+                dt.datetime(2024, 1, 2, 3, 4, 5, tzinfo=dt.UTC),
                 None,
-                dt.datetime(2024, 6, 1, 12, 0, tzinfo=dt.timezone.utc),
+                dt.datetime(2024, 6, 1, 12, 0, tzinfo=dt.UTC),
             ],
             "vb": [b"\x00\x01\xff", None, b""],
         },

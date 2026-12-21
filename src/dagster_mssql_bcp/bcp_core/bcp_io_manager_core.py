@@ -51,8 +51,7 @@ class BCPIOManagerCore(ConfigurableIOManager, ABC):
         except Exception as error:  # noqa: BLE001 - any driver error may hold the URI
             secrets = [connection_str, *password_forms(self.resource.password)]
             redacted = redact_exception(error, secrets)
-            if hasattr(redacted, "add_note"):  # Python 3.11+
-                redacted.add_note(f"Reading {schema}.{table} from the database failed")
+            redacted.add_note(f"Reading {schema}.{table} from the database failed")
             raise redacted.with_traceback(error.__traceback__) from None
 
     @abstractmethod
