@@ -26,7 +26,7 @@ Each change is followed by what to do, if anything.
 - **Partition keys match exactly.** Static and dynamic partitions match with `=` instead of `LIKE`. Before, `_` and `%` in a key were wildcards, so the cleanup `DELETE` for `a_b` also removed rows for `a-b`.
   *Migration:* none, unless you relied on wildcard matching. Then give each partition its own key.
 
-- **The asset schema is validated strictly.** Unknown keys (such as the typo `precison`) and an empty schema raise a `ValueError`. Values must have their exact types: `length` is an int above 0 or `"MAX"`, `precision` an int from 1 to 38, `scale` an int from 0 to `precision`, `srid` an int, `hash`, `identity` and `pk` bools, and `datetime_format` a string. `"18"` is not a valid `precision`, and `1` is not a valid `hash`. The allowed keys are `name`, `alias`, `type`, `length`, `precision`, `scale`, `srid`, `hash`, `identity`, `pk` and `datetime_format`. See [docs/assets.md](docs/assets.md#asset-schema).
+- **The asset schema is validated strictly.** Unknown keys (such as the typo `precison`) and an empty schema raise a `ValueError`. Values must have their exact types: `length` is an int above 0 or `"MAX"`, `precision` an int from 1 to 38, `scale` an int from 0 to `precision`, `srid` an int, `hash`, `identity` and `pk` bools, and `datetime_format` a string. `"18"` is not a valid `precision`, and `1` is not a valid `hash`. A key set to `None` counts as left out, and `length`, `precision`, `scale` and `srid` are only checked for the types that use them. The allowed keys are `name`, `alias`, `type`, `length`, `precision`, `scale`, `srid`, `hash`, `identity`, `pk` and `datetime_format`. See [docs/assets.md](docs/assets.md#asset-schema).
   *Migration:* fix any key or value the error names. Use ints and bools, not strings.
 
 - **Names are validated.** Every schema, table and column name, and the `database`, `staging_database` and `*_column_name` settings, are rejected if they are empty, longer than 128 characters, or contain a control character (tab and newline included), NUL, or an invisible formatting character such as a bidi override. Settings are checked when the resource is built, and names before any SQL runs.
@@ -35,8 +35,8 @@ Each change is followed by what to do, if anything.
 - **Column names must be unique ignoring case, after aliasing.** Columns `A` and `a` in one asset schema raise a `ValueError`, whatever the database collation. The meta columns are compared the same way, so an asset schema column `ROW_HASH` is used as the row hash column.
   *Migration:* rename one of the columns, or use `alias`.
 
-- **The `uuid` argument to `load_bcp` must be a valid UUID**, because it becomes part of the staging table name. Any other value raises a `ValueError` before anything is created.
-  *Migration:* pass `str(uuid.uuid4())`, or leave `uuid` out to have one generated.
+- **The `uuid` argument to `load_bcp` must be a string.** Any string is stored in the load uuid column as given. A value that is not a valid UUID no longer becomes part of the staging table name: a generated UUID is used there instead. A value that is not a string raises a `ValueError` before anything is created.
+  *Migration:* pass the uuid as a string (`str(...)`), or leave it out to have one generated.
 
 - **`bcp` failures raise a new message.** `BCP failure` and `Non-zero exit code for bcp` are replaced by `bcp failed with exit code N: <command>`, with the password replaced by `*****`, followed by `bcp`'s `Error` lines, the error file's first line and the failing column's name. Format file generation also fails when `bcp` reports an `Error` line with exit code 0.
   *Migration:* update code or alerts that match the old messages.

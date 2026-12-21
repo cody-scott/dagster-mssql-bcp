@@ -102,14 +102,7 @@ implementing this class requires the following methods:
 
 This should inherit from the BCPResource and the implement class of BCPCore
 
-## BCP IO Manager
-
-The IO manager is a wrapper around the BCP core, and is the class used in the dagster pipeline. `BCPIOManagerCore` implements `load_input` and `handle_output`. A subclass for a dataframe library implements:
-
-* `_read_from_database(sql, connection_string)`: run the select statement and return the data.
-* `check_empty(obj)`: return `True` if the data is empty.
-
-### Custom authentication
+#### Custom authentication
 
 Resources are frozen, so authentication that must run before each run (fetching a token, say) goes in a subclass of the resource that overrides `yield_for_execution`. It yields a copy of the resource with the settings it needs, and the IO manager uses that copy for the run.
 
@@ -161,4 +154,13 @@ io_manager = PandasBCPIOManager(
 
 `bcp` only gets the token. The SQLAlchemy connection, which creates the schemas and tables, signs in through `query_props`, so give it an `Authentication` value that the ODBC driver supports, such as `ActiveDirectoryMsi` for a managed identity.
 
+Reads in `load_input` sign in differently. `PandasBCPIOManager` reads with pandas through the same ODBC driver, so the `Authentication` value applies there too. `PolarsBCPIOManager` reads through connectorx, which has its own SQL Server client and may not support Entra sign-in this way, so check reads before using this pattern with polars.
+
 On Windows, bcp cannot read a token file. There, `-G` on its own signs in as the current Windows account, and `-G` with `-U` and `-P` signs in with an Entra password, which is then visible on the command line. See [Authenticate with Microsoft Entra ID in bcp](https://learn.microsoft.com/en-us/sql/tools/bcp/bcp-authentication).
+
+## BCP IO Manager
+
+The IO manager is a wrapper around the BCP core, and is the class used in the dagster pipeline. `BCPIOManagerCore` implements `load_input` and `handle_output`. A subclass for a dataframe library implements:
+
+* `_read_from_database(sql, connection_string)`: run the select statement and return the data.
+* `check_empty(obj)`: return `True` if the data is empty.

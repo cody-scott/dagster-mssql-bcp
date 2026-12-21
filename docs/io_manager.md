@@ -40,7 +40,6 @@ io_manager = PandasBCPIOManager(
         },
         bcp_arguments={
             '-u': '',
-            '-b': '5000',
         },
         bcp_path="/opt/mssql-tools18/bin/bcp",
         staging_database=None
@@ -101,7 +100,7 @@ These include the host, port, database, username, password, driver and query_pro
 * `username`: str | None -> The username to connect to the MSSQL server. Leave it unset when you don't use a SQL login.
 * `password`: str | None -> The password to connect to the MSSQL server. Leave it unset when you don't use a SQL login.
 * `driver`: str -> The driver to use to connect to the MSSQL server. Default is `ODBC Driver 18 for SQL Server`.
-* `query_props`: Dict[str, Any] -> The properties to pass to the pyodbc/sqlalchemy connection.
+* `query_props`: dict[str, Any] -> The properties to pass to the pyodbc/sqlalchemy connection.
 * `staging_database`: str | None -> Optional staging database to ingest to. Will connect to db, but swap and insert to this as needed. Defaults to `database`.
 
 
@@ -111,7 +110,7 @@ The `bcp_arguments` dictionary is passed along to the `bcp` command. [BCP doc li
 
 If your BCP tool is not on your `path`, then you can set the path to the BCP tool using the `bcp_path` argument.
 
-* `bcp_arguments`: Dict[str, str] -> The arguments to pass to the BCP command.
+* `bcp_arguments`: dict[str, str] -> The arguments to pass to the BCP command.
 * `bcp_path`: str -> The path to the BCP tool. If not on the path, you must set this.
 
 `bcp` is run without a shell, so each value in `bcp_arguments` is passed to it literally, exactly as written. Drop any shell quotes you used to put around values, or `bcp` receives the quotes as part of the value:
@@ -122,6 +121,8 @@ bcp_arguments={"-t": "\t"}               # was {"-t": '"\t"'}
 ```
 
 Your `bcp_arguments` are added after the ones the library sets (`-U`, `-P`, `-d`, `-S`, then the load's own options such as `-c`, `-t` and `-f`), and replace them when they use the same flag. `-U`, `-P`, `-d` and `-S` always take a value, so an empty one is passed to `bcp` as an empty argument, not as a bare flag.
+
+The library writes tab-separated files and already sets `-t` to a tab, so the `-t` line above only shows how quoting changed. Setting `-t`, `-r`, `-c` or `-C` to anything else makes `bcp` read the file the library wrote in the wrong format.
 
 The command line is logged at debug level with the password replaced by `*****`, both after `-P` and anywhere else it appears. The password is also replaced in `bcp`'s logged output and in error messages. See the Security section of the README for why a password on the command line is visible to other users of the machine, and for `-T` and `-G` as alternatives.
 
