@@ -102,27 +102,23 @@ implementing this class requires the following methods:
 
 This should inherit from the BCPResource and the implement class of BCPCore
 
-## BCP IO Manager
+#### Custom authentication
 
-The IO manager is a wrapper around the BCP core. This is the class that should be used in the dagster pipeline. This class should be inherited and the `bcp` method should be implemented. This method should return the data to be loaded.
-
-implementing this class requires the following methods:
-
-* `load_input`: Load the data from the input manager.
-* `check_empty`: Check if the data is empty. return bool if empty
-
-If you need to connect to something like azure for auth, this is a good place to override the `setup_for_execution` function to process your authentication logic before passing the arguments down to the `BCPCore` using the `query_props` and `bcp_arguments`.
+Resources are frozen, so authentication that must run before each run (fetching a token, say) goes in a subclass of the resource that overrides `yield_for_execution`. It yields a copy of the resource with the settings it needs, and the IO manager uses that copy for the run.
 
 ```python
 # example
 import os
 import tempfile
+from contextlib import contextmanager
 
-from dagster_mssql_bcp import PandasBCPIOManager
+from dagster_mssql_bcp import PandasBCPIOManager, PandasBCPResource
 
-class PandasIOWithSomeOtherAuth(PandasBCPIOManager):
-    def setup_for_execution(self):
-        result = my_auth_function()
+
+class PandasResourceWithEntraToken(PandasBCPResource):
+    @contextmanager
+    def yield_for_execution(self, context):
+        token = my_auth_function()
         # On Linux and macOS, bcp 17.8 and later reads a Microsoft Entra
         # access token from a file: -G, then -P with the file's path, and no
         # -U (leave `username` and `password` unset). The token never reaches
@@ -130,21 +126,41 @@ class PandasIOWithSomeOtherAuth(PandasBCPIOManager):
         # file must be UTF-16LE with no BOM; mkstemp makes it readable by
         # this user only.
         fd, token_file = tempfile.mkstemp()
-        with os.fdopen(fd, 'wb') as f:
-            f.write(result.token.encode('utf-16-le'))
-        # Values are passed to bcp literally. The password (here the token
-        # file's path) is replaced by ***** in logs and errors wherever it
-        # appears, but no other value is, so never put a secret in another
-        # argument.
-        self.bcp_arguments = {
-            '-G': '',
-            '-P': token_file,
-        }
-        self.query_params = {
-            'token': result.token
-        }
-        yield self
-        os.remove(token_file)
+        try:
+            with os.fdopen(fd, 'wb') as f:
+                f.write(token.encode('utf-16-le'))
+            # Values are passed to bcp literally. The password (here the
+            # token file's path) is replaced by ***** in logs and errors
+            # wherever it appears, but no other value is, so never put a
+            # secret in another argument.
+            yield self.model_copy(
+                update={'bcp_arguments': {**self.bcp_arguments, '-G': '', '-P': token_file}}
+            )
+        finally:
+            os.remove(token_file)
+
+
+io_manager = PandasBCPIOManager(
+    resource=PandasResourceWithEntraToken(
+        host='my_mssql_server',
+        port='1433',
+        database='my_database',
+        # the SQLAlchemy connection that creates tables needs its own Entra
+        # sign-in, through an `Authentication` value the ODBC driver supports
+        query_props={'Authentication': 'ActiveDirectoryMsi'},
+    )
+)
 ```
 
+`bcp` only gets the token. The SQLAlchemy connection, which creates the schemas and tables, signs in through `query_props`, so give it an `Authentication` value that the ODBC driver supports, such as `ActiveDirectoryMsi` for a managed identity.
+
+Reads in `load_input` sign in differently. `PandasBCPIOManager` reads with pandas through the same ODBC driver, so the `Authentication` value applies there too. `PolarsBCPIOManager` reads through connectorx, which has its own SQL Server client and may not support Entra sign-in this way, so check reads before using this pattern with polars.
+
 On Windows, bcp cannot read a token file. There, `-G` on its own signs in as the current Windows account, and `-G` with `-U` and `-P` signs in with an Entra password, which is then visible on the command line. See [Authenticate with Microsoft Entra ID in bcp](https://learn.microsoft.com/en-us/sql/tools/bcp/bcp-authentication).
+
+## BCP IO Manager
+
+The IO manager is a wrapper around the BCP core, and is the class used in the dagster pipeline. `BCPIOManagerCore` implements `load_input` and `handle_output`. A subclass for a dataframe library implements:
+
+* `_read_from_database(sql, connection_string)`: run the select statement and return the data.
+* `check_empty(obj)`: return `True` if the data is empty.

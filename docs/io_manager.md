@@ -9,6 +9,7 @@ The io manager is used in conjunction with a `BCPResource`. The Resource is a co
 The BCPResource requires the following arguments:
 
 * `host`: str -> The host of the MSSQL server.
+* `port`: str -> The port of the MSSQL server, such as `'1433'`.
 * `database`: str -> The database to load the data into.
 
 You should also pass in the authentication requirements and other connection string and bcp properties you require to connect.
@@ -30,14 +31,15 @@ from dagster_mssql_bcp import PandasBCPIOManager, PandasBCPResource
 io_manager = PandasBCPIOManager(
     resource=PandasBCPResource(
         host='my_mssql_server',
+        port='1433',
         database='my_database',
-        user='username',
+        username='username',
         password='password',
         query_props={
                     "TrustServerCertificate": "yes",
         },
         bcp_arguments={
-            '-u': ''
+            '-u': '',
         },
         bcp_path="/opt/mssql-tools18/bin/bcp",
         staging_database=None
@@ -70,7 +72,7 @@ The BCP tool requires the data to be in a specific structure. This includes...
     * UTC should **not** be `+Z`, as this will cause an error. Should be `+00:00`
 * `NULLS` or `blanks` should be empty strings
 * Numbers should be in the format `123456` not `123,456`
-* `Tabs` and `new lines` removed before loading.
+* No `tabs` or `new lines` in values. The IO manager replaces them with `__TAB__` and `__NEWLINE__` before loading, and an `UPDATE` after the load puts them back, so they arrive unchanged.
 
 These are all handled by the IO manager automatically for you, but you can optionally disabled if you wish, such as if your data is already in the correct format.
 
@@ -90,15 +92,16 @@ metadata={
 
 ### connection arguments
 
-These include the host, database, user, password, driver and query_props. These are passed along to SQLAlchemy/pyodbc to connect to the MSSQL server. This is used to create the intial tables, schemas and connections.
+These include the host, port, database, username, password, driver and query_props. These are passed along to SQLAlchemy/pyodbc to connect to the MSSQL server. This is used to create the intial tables, schemas and connections.
 
 * `host`: str -> The host of the MSSQL server.
+* `port`: str -> The port of the MSSQL server.
 * `database`: str -> The database to load the data into.
-* `user`: str -> The username to connect to the MSSQL server.
-* `password`: str -> The password to connect to the MSSQL server.
+* `username`: str | None -> The username to connect to the MSSQL server. Leave it unset when you don't use a SQL login.
+* `password`: str | None -> The password to connect to the MSSQL server. Leave it unset when you don't use a SQL login.
 * `driver`: str -> The driver to use to connect to the MSSQL server. Default is `ODBC Driver 18 for SQL Server`.
-* `query_props`: Dict[str, Any] -> The properties to pass to the pyodbc/sqlalchemy connection.
-* `staging_database`: str | None -> Optional staging database to ingest to. Will connect to db, but swap and insert to this as needed
+* `query_props`: dict[str, Any] -> The properties to pass to the pyodbc/sqlalchemy connection.
+* `staging_database`: str | None -> Optional staging database to ingest to. Will connect to db, but swap and insert to this as needed. Defaults to `database`.
 
 
 ### bcp arguments
@@ -107,7 +110,7 @@ The `bcp_arguments` dictionary is passed along to the `bcp` command. [BCP doc li
 
 If your BCP tool is not on your `path`, then you can set the path to the BCP tool using the `bcp_path` argument.
 
-* `bcp_arguments`: Dict[str, str] -> The arguments to pass to the BCP command.
+* `bcp_arguments`: dict[str, str] -> The arguments to pass to the BCP command.
 * `bcp_path`: str -> The path to the BCP tool. If not on the path, you must set this.
 
 `bcp` is run without a shell, so each value in `bcp_arguments` is passed to it literally, exactly as written. Drop any shell quotes you used to put around values, or `bcp` receives the quotes as part of the value:
@@ -118,6 +121,8 @@ bcp_arguments={"-t": "\t"}               # was {"-t": '"\t"'}
 ```
 
 Your `bcp_arguments` are added after the ones the library sets (`-U`, `-P`, `-d`, `-S`, then the load's own options such as `-c`, `-t` and `-f`), and replace them when they use the same flag. `-U`, `-P`, `-d` and `-S` always take a value, so an empty one is passed to `bcp` as an empty argument, not as a bare flag.
+
+The library writes tab-separated files and already sets `-t` to a tab, so the `-t` line above only shows how quoting changed. Setting `-t`, `-r`, `-c` or `-C` to anything else makes `bcp` read the file the library wrote in the wrong format.
 
 The command line is logged at debug level with the password replaced by `*****`, both after `-P` and anywhere else it appears. The password is also replaced in `bcp`'s logged output and in error messages. See the Security section of the README for why a password on the command line is visible to other users of the machine, and for `-T` and `-G` as alternatives.
 
